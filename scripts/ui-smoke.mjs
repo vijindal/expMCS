@@ -115,6 +115,11 @@ try {
   await waitFor(`document.querySelectorAll('#shReadout .kv-row').length>0`, 20000, 'diffraction block');
   check('diffraction block rendered (lazy)', true);
   check('3D species bar rendered', (await ev(`document.querySelectorAll('#speciesBar .sp-pill').length`)) >= 2);
+  const snapT = async id => ev(`document.querySelector('#${id} .snap').textContent`);
+  check('SRO block labelled as run average with T', /^run average · T = 1,400 K/.test(await snapT('blk-sro')), await snapT('blk-sro'));
+  check('multipoint SRO labelled as run average', /^run average · T = /.test(await snapT('blk-mp')));
+  for (const id of ['blk-clusters', 'blk-struct', 'blk-diff'])
+    check(id + ' labelled as final configuration with T', /^final configuration · T = 1,400 K/.test(await snapT(id)), await snapT(id));
   check('properties-vs-T has no "needs REMC" note', await hidden('curvesNote'));
   await ev(`document.querySelector('[data-view=diff]').click()`); await sleep(100);
   check('unticking a block hides it', await hidden('blk-diff'));

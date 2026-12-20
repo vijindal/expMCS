@@ -293,7 +293,15 @@ async function fetchBlock(source) {
   }
   return cache[key];
 }
+function setSnapLabels() {
+  const row = state && state.series ? state.series[Math.min(rep, state.series.length - 1)] : null;
+  const T = row ? `T = ${fmtInt(row.T)} K` : '';
+  document.querySelectorAll('.snap').forEach(el => {
+    el.textContent = row ? (el.dataset.snap === 'avg' ? `run average · ${T}` : `final configuration · ${T}`) : '';
+  });
+}
 async function updateBlocks() {
+  setSnapLabels();
   for (const k of Object.keys(CARD)) $(CARD[k]).classList.toggle('hidden', !view[k]);
   if (!state) { clearBlocks(); return; }
   const myRep = rep, myId = state.resultId;

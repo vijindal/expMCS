@@ -123,8 +123,10 @@ The window is built for one job: running an MCS calculation.
   the run without re-running.
 - **Export ▾** — JSON (inputs, summary, trace), trace CSV, series CSV, structure XYZ, trace PNG.
 
-The 3D supercell, SRO, cluster and diffraction blocks describe the **final configuration** of
-the selected replica (one snapshot); the summary table is averaged over all averaging sweeps.
+Each optional block is labelled with its temperature and its source. The 1NN pair SRO and the
+multipoint SRO are **averages over the run**. The cluster statistics, 3D supercell and diffraction
+describe the **final configuration** of the selected replica (a single snapshot, so they are
+noisier at small L). The summary table is averaged over all averaging sweeps.
 Only the last run is kept. SGMC, VC-SGC and V_ij runs are available through the CLI and JSON
 API but not in this window.
 

@@ -98,7 +98,7 @@
       </section>
 
       <section class="card hidden" id="blk-sro">
-        <div class="card-hdr"><strong>1NN pair SRO α<sub>ij</sub></strong><span class="muted sm-txt">− ordering · + clustering</span></div>
+        <div class="card-hdr"><strong>1NN pair SRO α<sub>ij</sub></strong><span class="muted sm-txt">− ordering · + clustering · <span class="snap" data-snap="avg"></span></span></div>
         <div id="sroBody" class="table-wrap"></div>
       </section>
 
@@ -112,7 +112,7 @@
       </section>
 
       <section class="card hidden" id="blk-mp">
-        <div class="card-hdr"><strong>Multipoint occupation-probability SRO</strong><span class="muted mono sm-txt">α = 1 − p / p_rand</span></div>
+        <div class="card-hdr"><strong>Multipoint occupation-probability SRO</strong><span class="muted mono sm-txt">α = 1 − p / p_rand · <span class="snap" data-snap="avg"></span></span></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Orbit</th><th class="r">p (MC avg)</th><th class="r">p_rand</th><th class="r">α</th></tr></thead>
@@ -122,14 +122,14 @@
       </section>
 
       <section class="card hidden" id="blk-clusters">
-        <div class="card-hdr"><strong>Cluster statistics</strong><select id="clusterSpSelect" class="ctrl sm"></select></div>
+        <div class="card-hdr"><strong>Cluster statistics</strong><span class="hdr-r"><span class="snap muted mono sm-txt" data-snap="snap"></span><select id="clusterSpSelect" class="ctrl sm"></select></span></div>
         <canvas id="clusterCanvas" class="cv-cl"></canvas>
         <div id="clusterMeta" class="muted mono sm-txt"></div>
       </section>
 
       <section class="card hidden" id="blk-struct">
         <div class="card-hdr">
-          <span><strong>3D supercell</strong> <span class="muted">(drag to rotate)</span></span>
+          <span><strong>3D supercell</strong> <span class="muted">(drag to rotate)</span> <span class="snap muted mono sm-txt" data-snap="snap"></span></span>
           <label class="chk"><input id="autoSpin" type="checkbox" checked /> Auto-spin</label>
         </div>
         <canvas id="supercellCanvas" class="cv-3d"></canvas>
@@ -139,10 +139,11 @@
       <section class="card hidden" id="blk-diff">
         <div class="card-hdr">
           <strong>Diffraction</strong>
+          <span class="hdr-r"><span class="snap muted mono sm-txt" data-snap="snap"></span>
           <div class="seg sm">
             <button id="sqNeutronBtn" class="seg-btn active">Neutron</button>
             <button id="sqXrayBtn" class="seg-btn">X-ray</button>
-          </div>
+          </div></span>
         </div>
         <div class="grid-half">
           <div><canvas id="sqCanvas" class="cv-sq"></canvas><div id="sqCaption" class="muted sm-txt"></div></div>
