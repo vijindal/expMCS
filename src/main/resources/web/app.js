@@ -200,16 +200,62 @@ function loadXyzSnapshot(text, name) {
   });
 }
 
+// ---- async jobs: live progress over SSE, cancellable ----
+let activeJob = null;
+
+/** Start a backend job; resolves with the result payload, rejects on error/cancel. */
+async function runJob(kind, body, onProgress) {
+  const res = await fetch('/api/job/start?kind=' + kind, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const start = await res.json();
+  if (!res.ok) throw new Error(start.error || res.statusText);
+  const id = start.id;
+  return new Promise((resolve, reject) => {
+    const es = new EventSource('/api/job/events?id=' + id);
+    activeJob = { id, es };
+    let settled = false;
+    const end = fn => { if (settled) return; settled = true; es.close(); activeJob = null; fn(); };
+    es.onmessage = m => {
+      const ev = JSON.parse(m.data);
+      if (ev.type === 'progress') onProgress(ev.msg, ev.frac);
+      else if (ev.type === 'result') end(() => resolve(ev.data));
+      else if (ev.type === 'cancelled') end(() => reject(new Error('Cancelled')));
+      else if (ev.type === 'error') end(() => reject(new Error(ev.message)));
+    };
+    es.onerror = () => end(() => reject(new Error('Lost connection to the backend.')));
+  });
+}
+
+function cancelJob() {
+  if (activeJob) fetch('/api/job/cancel?id=' + activeJob.id, { method: 'POST' });
+}
+
+function setBar(barId, frac) {
+  const bar = $(barId);
+  if (frac < 0) { bar.classList.add('indet'); bar.style.width = ''; }
+  else { bar.classList.remove('indet'); bar.style.width = Math.round(frac * 100) + '%'; }
+}
+
+function setRunning(btn, running, idleLabel) {
+  btn.textContent = running ? 'Stop' : idleLabel;
+  btn.classList.toggle('stop', running);
+  btn.classList.toggle('primary', !running);
+}
+
 async function runSimulation() {
+  if (activeJob) { cancelJob(); $('runStatus').textContent = 'Stopping…'; return; }
   setBanner('errorBanner', null);
-  $('runBtn').disabled = true;
-  $('runStatus').textContent = 'Running simulation...';
+  setRunning($('runBtn'), true, 'Run & Visualize');
+  $('runBtn').disabled = false;
+  $('runProg').classList.remove('hidden');
+  setBar('runBar', -1);
+  $('runStatus').textContent = 'Starting…';
   try {
-    let url = '/api/run/cvcf';
+    let kind = 'cvcf';
     let body;
     if (srcMode === 'vij') {
       if (!uploadedVij) throw new Error('Select a BraWl *_V_ijs.txt file first.');
-      url = '/api/run/vij';
+      kind = 'vij';
       const elems = $('vijElements').value.split(',').map(s => s.trim()).filter(Boolean);
       body = {
         vijText: uploadedVij, elements: elems, numComp: elems.length, nShells: 6,
@@ -229,22 +275,28 @@ async function runSimulation() {
         nAvg: Number($('avInput').value)
       };
     }
-    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    const data = await runJob(kind, body, (msg, frac) => {
+      $('runStatus').textContent = msg; setBar('runBar', frac);
+    });
     applyPayload(data);
     $('runStatus').textContent = `Done (${data.mode}, T=${fmt(data.T, 0)} K).`;
   } catch (e) {
-    setBanner('errorBanner', e.message);
-    $('runStatus').textContent = 'Error: ' + e.message;
+    if (e.message === 'Cancelled') { $('runStatus').textContent = 'Stopped.'; }
+    else { setBanner('errorBanner', e.message); $('runStatus').textContent = 'Error: ' + e.message; }
   } finally {
-    $('runBtn').disabled = false;
+    setRunning($('runBtn'), false, 'Run & Visualize');
+    $('runProg').classList.add('hidden');
   }
 }
 
 async function runCompositionMap() {
+  if (activeJob) { cancelJob(); $('mapStatus').textContent = 'Stopping…'; return; }
   setBanner('errorBanner', null);
-  $('runMapBtn').disabled = true;
+  setRunning($('runMapBtn'), true, 'Compute Map');
+  $('mapProgWrap').classList.remove('hidden');
+  setBar('mapBar', -1);
+  $('mapStatus').textContent = 'Starting…';
+  const mapProgress = (msg, frac) => { $('mapStatus').textContent = msg; setBar('mapBar', frac); };
   try {
     const sysId = $('systemSelect').value;
     const sys = systems.find(s => s.id === sysId);
@@ -252,23 +304,15 @@ async function runCompositionMap() {
     const prop = $('mapProp').value;
     const T = Number($('mapT').value);
     if (k === 3) {
-      const res = await fetch('/api/scan/ternary', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemId: sysId, T, property: prop, n: 6, L: 4, nEquil: 20, nAvg: 40 })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await runJob('ternary',
+        { systemId: sysId, T, property: prop, n: 6, L: 4, nEquil: 20, nAvg: 40 }, mapProgress);
       $('mapTitle1').textContent = `${data.elements.join('-')} · ${data.quantity} (${T} K)`;
       $('mapTitle2').textContent = '';
       drawTernaryMap($('mapCanvas1'), data);
       const ctx2 = $('mapCanvas2').getContext('2d'); ctx2.clearRect(0, 0, $('mapCanvas2').width, $('mapCanvas2').height);
     } else if (k === 4) {
-      const res = await fetch('/api/scan/square', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemId: sysId, T, property: prop, n: 5, L: 4, nEquil: 20, nAvg: 40 })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await runJob('square',
+        { systemId: sysId, T, property: prop, n: 5, L: 4, nEquil: 20, nAvg: 40 }, mapProgress);
       $('mapTitle1').textContent = `${data.standard.slotOrder.join('-')} (${T} K)`;
       $('mapTitle2').textContent = `${data.swapped.slotOrder.join('-')} (swapped)`;
       drawSquareMap($('mapCanvas1'), data.standard);
@@ -277,9 +321,10 @@ async function runCompositionMap() {
       throw new Error('Select a ternary (3c) or quaternary (4c) system for composition maps.');
     }
   } catch (e) {
-    setBanner('errorBanner', e.message);
+    if (e.message !== 'Cancelled') setBanner('errorBanner', e.message);
   } finally {
-    $('runMapBtn').disabled = false;
+    setRunning($('runMapBtn'), false, 'Compute Map');
+    $('mapProgWrap').classList.add('hidden');
   }
 }
 
@@ -615,5 +660,9 @@ function animate() {
   }
   requestAnimationFrame(animate);
 }
+
+// Heartbeat so the launcher can exit when the UI is closed (fallback path).
+setInterval(() => fetch('/api/ping').catch(() => {}), 5000);
+fetch('/api/ping').catch(() => {});
 
 init();

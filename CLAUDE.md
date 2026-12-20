@@ -19,7 +19,7 @@ Three types of work:
 
 ```bash
 # Web viewer (Swing GUI was removed)
-./gradlew runWeb
+./gradlew runGui
 
 # CLI — full pipeline with defaults
 ./gradlew run --args="all Nb-Ti BCC_A2 T"
@@ -34,7 +34,7 @@ Three types of work:
 ./gradlew compileJava
 ```
 
-All Gradle tasks: `run` (CLI), `runWeb` (alias `runGui`), `runCli`, `runDebugCli`,
+All Gradle tasks: `run` (CLI), `runGui` (app window), `runWeb` (headless), `runCli`, `runDebugCli`,
 `runScratch` (`-PscratchClass=...`), `build`, `installDist` (builds the launcher the
 JSON API is invoked through).
 

@@ -47,7 +47,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -95,7 +99,17 @@ public final class ExpMcsWebServer {
         server.createContext("/api/run/vij", this::handleRunVij);
         server.createContext("/api/scan/ternary", this::handleTernaryScan);
         server.createContext("/api/scan/square", this::handleSquareScan);
+
+        // Async jobs: live progress (SSE) + cancel
+        server.createContext("/api/job/start", this::handleJobStart);
+        server.createContext("/api/job/events", this::handleJobEvents);
+        server.createContext("/api/job/cancel", this::handleJobCancel);
+        server.createContext("/api/ping", ex -> { lastPing = System.currentTimeMillis(); sendJson(ex, 200, Map.of("ok", true)); });
     }
+
+    /** Millis of the last browser heartbeat ({@code /api/ping}); 0 if none yet. */
+    private volatile long lastPing = 0L;
+    public long lastPing() { return lastPing; }
 
     public int port() { return server.getAddress().getPort(); }
     public void start() { server.start(); }
@@ -179,7 +193,14 @@ public final class ExpMcsWebServer {
 
     private void handleRunCvcf(HttpExchange ex) throws IOException {
         try {
-            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            sendJson(ex, 200, computeCvcf(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private Map<String, Object> computeCvcf(JsonNode req, Job job) throws Exception {
+        {
             String mode = text(req, "mode", "remc_exact").toLowerCase(Locale.ROOT);
             int L = intVal(req, "L", 4);
             int nEquil = intVal(req, "nEquil", 60);
@@ -197,7 +218,9 @@ public final class ExpMcsWebServer {
             double[] comp = readDoubleArray(req, "composition", equiatomic(K));
             double[] deltaMu = readDoubleArray(req, "deltaMu", new double[K]);
 
+            job.progress("Building lattice geometry…", -1);
             MCSGeometry geo = MCSGeometry.build(session, L, null);
+            job.check();
             String prevProp = System.getProperty("expmcs.tempEciPolicy");
             System.setProperty("expmcs.tempEciPolicy", policy.name());
             try {
@@ -213,7 +236,9 @@ public final class ExpMcsWebServer {
                         warnings.add("Temperature-dependent CEC (b != 0): integrated S uses E(T)=a+b*T unless STATIC_A_ONLY is selected.");
                     }
                     var remc = new ReplicaExchangeEngine(geo, PhysicsConstants.R_GAS, crit)
-                            .run(session, temps, comp, eqR, avR, spe, seed, () -> false);
+                            .run(session, temps, comp, eqR, avR, spe, seed, job::isCancelled, job.sink(0.0, 1.0, "REMC"));
+                    job.check();
+                    job.progress("Integrating thermodynamics…", 1.0);
 
                     List<ThermodynamicResult> pts = new ArrayList<>();
                     List<Map<String, Object>> series = new ArrayList<>();
@@ -251,11 +276,12 @@ public final class ExpMcsWebServer {
                             stats, remc.swapAcceptanceRate(), null, series, warnings,
                             mode.equals("remc_naive") ? "NAIVE_STATIC" : "EXACT_T_DEPENDENT");
                 } else if (mode.equals("sgmc") || mode.equals("vcsgc")) {
+                    job.progress("Preparing Hamiltonian at " + Math.round(T) + " K…", -1);
                     MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
                     double effKappa = mode.equals("vcsgc") ? Math.max(0.0, kappa) : 0.0;
                     var engine = new SemiGrandCanonicalEngine(geo, deltaMu, effKappa, comp);
                     var spec = new McSimulationEngine.SimulationSpec(
-                            comp, nEquil, nAvg, seed, true, null, null, null, () -> false);
+                            comp, nEquil, nAvg, seed, true, null, null, job.mcListener(nEquil, nAvg), job::isCancelled);
                     var out = engine.run(runner, spec);
                     var r = out.result();
                     var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(r, PhysicsConstants.R_GAS);
@@ -266,21 +292,20 @@ public final class ExpMcsWebServer {
                             stats, Double.NaN, effMu, List.of(), warnings,
                             mode.toUpperCase(Locale.ROOT));
                 } else {
+                    job.progress("Preparing Hamiltonian at " + Math.round(T) + " K…", -1);
                     MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
-                    var run = runner.run(comp, nEquil, nAvg, seed, null, null, () -> false);
+                    var run = runner.run(comp, nEquil, nAvg, seed, null, job.mcListener(nEquil, nAvg), job::isCancelled);
                     var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(run.result, PhysicsConstants.R_GAS);
                     payload = assemblePayload(
                             geo.getPositions(), elements, L, run.finalConfig, run.result,
                             geo, run.result.getHmixPerSite(), Double.NaN, Double.NaN,
                             stats, Double.NaN, null, List.of(), warnings, "CMC");
                 }
-                sendJson(ex, 200, payload);
+                return payload;
             } finally {
                 if (prevProp == null) System.clearProperty("expmcs.tempEciPolicy");
                 else System.setProperty("expmcs.tempEciPolicy", prevProp);
             }
-        } catch (Exception e) {
-            sendError(ex, e);
         }
     }
 
@@ -290,7 +315,14 @@ public final class ExpMcsWebServer {
 
     private void handleRunVij(HttpExchange ex) throws IOException {
         try {
-            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            sendJson(ex, 200, computeVij(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private Map<String, Object> computeVij(JsonNode req, Job job) throws Exception {
+        {
             String vijText = text(req, "vijText", null);
             if (vijText == null || vijText.isBlank()) {
                 throw new IllegalArgumentException("vijText is required (BraWl *_V_ijs.txt content)");
@@ -324,10 +356,17 @@ public final class ExpMcsWebServer {
             double curE = model.totalEnergy(cfg);
             double invRT = 1.0 / (PhysicsConstants.R_GAS * T);
 
-            for (int s = 0; s < nEquil; s++) curE = vijSweep(model, cfg, curE, invRT, rng);
+            int totalSweeps = Math.max(1, nEquil + nAvg);
+            for (int s = 0; s < nEquil; s++) {
+                job.check();
+                job.progress("Equilibrating — sweep " + (s + 1) + " / " + nEquil, (double) s / totalSweeps);
+                curE = vijSweep(model, cfg, curE, invRT, rng);
+            }
             double sumE = 0.0;
             double[] seriesE = new double[nAvg];
             for (int s = 0; s < nAvg; s++) {
+                job.check();
+                job.progress("Averaging — sweep " + (s + 1) + " / " + nAvg, (double) (nEquil + s) / totalSweeps);
                 curE = vijSweep(model, cfg, curE, invRT, rng);
                 seriesE[s] = curE;
                 sumE += curE;
@@ -353,9 +392,7 @@ public final class ExpMcsWebServer {
             payload.put("supercell", exportSupercell(positions, cfg, L, elements));
             payload.put("diffraction", computeDiffractionBundle(positions, cfg, elements, L));
             payload.put("xyz", exportXyzDirect(positions, cfg, elements, 3.11));
-            sendJson(ex, 200, payload);
-        } catch (Exception e) {
-            sendError(ex, e);
+            return payload;
         }
     }
 
@@ -365,7 +402,14 @@ public final class ExpMcsWebServer {
 
     private void handleTernaryScan(HttpExchange ex) throws IOException {
         try {
-            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            sendJson(ex, 200, computeTernary(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private Map<String, Object> computeTernary(JsonNode req, Job job) throws Exception {
+        {
             ModelSession session = buildCvcfSession(req, new ArrayList<>());
             double T = dblVal(req, "T", 1000.0);
             int n = Math.min(12, Math.max(3, intVal(req, "n", 6)));
@@ -374,23 +418,28 @@ public final class ExpMcsWebServer {
             var params = new org.ce.calculation.workflow.CalculationService.McsParams(
                     intVal(req, "L", 4), intVal(req, "nEquil", 30), intVal(req, "nAvg", 60), 42L);
             TernaryGridScan.Result res = TernaryGridScan.run(
-                    ctx.getCalculationService(), session, session.elements(), T, q, n, params, null);
+                    ctx.getCalculationService(), session, session.elements(), T, q, n, params, job.sink(0.0, 1.0, "Ternary scan"));
             List<Map<String, Object>> pts = new ArrayList<>();
             for (var p : res.points()) {
                 pts.add(Map.of("fa", p.fa(), "fb", p.fb(), "fc", p.fc(),
                         "value", p.value(), "region", p.region().name()));
             }
-            sendJson(ex, 200, Map.of(
+            return Map.of(
                     "elements", res.elements(), "T", res.temperature(),
-                    "quantity", q.label(), "skipped", res.skipped(), "points", pts));
-        } catch (Exception e) {
-            sendError(ex, e);
+                    "quantity", q.label(), "skipped", res.skipped(), "points", pts);
         }
     }
 
     private void handleSquareScan(HttpExchange ex) throws IOException {
         try {
-            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            sendJson(ex, 200, computeSquare(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private Map<String, Object> computeSquare(JsonNode req, Job job) throws Exception {
+        {
             ModelSession session = buildCvcfSession(req, new ArrayList<>());
             double T = dblVal(req, "T", 1273.0);
             int n = Math.min(8, Math.max(3, intVal(req, "n", 5)));
@@ -402,14 +451,12 @@ public final class ExpMcsWebServer {
             List<String> el = session.elements();
             List<String> swapped = List.of(el.get(0), el.get(1), el.get(3), el.get(2));
             var r1 = QuaternarySquareScan.run(ctx.getCalculationService(), session, el,
-                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, null);
+                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, job.sink(0.0, 0.5, "Square scan A-B-C-D"));
             var r2 = QuaternarySquareScan.run(ctx.getCalculationService(), session, swapped,
-                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, null);
-            sendJson(ex, 200, Map.of(
+                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, job.sink(0.5, 1.0, "Square scan A-B-D-C"));
+            return Map.of(
                     "quantity", q.label(), "T", T,
-                    "standard", squareToMap(r1), "swapped", squareToMap(r2)));
-        } catch (Exception e) {
-            sendError(ex, e);
+                    "standard", squareToMap(r1), "swapped", squareToMap(r2));
         }
     }
 
@@ -657,6 +704,147 @@ public final class ExpMcsWebServer {
             }
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Async jobs: POST /api/job/start?kind=..  GET /api/job/events?id=..  POST /api/job/cancel?id=..
+    // ------------------------------------------------------------------
+
+    /** One running computation. Events are kept so a late/reconnecting SSE client replays them. */
+    static final class Job {
+        final String id;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final List<String> events = new ArrayList<>();
+        private boolean done = false;
+        private long lastEmit = 0L;
+
+        Job(String id) { this.id = id; }
+
+        boolean isCancelled() { return cancelled.get(); }
+        void check() { if (cancelled.get()) throw new CancellationException("Cancelled"); }
+
+        synchronized void push(String json) { events.add(json); notifyAll(); }
+        synchronized void finish(String json) { events.add(json); done = true; notifyAll(); }
+
+        /** frac in [0,1], or -1 for indeterminate. Throttled to ~12 events/s. */
+        void progress(String msg, double frac) {
+            long now = System.currentTimeMillis();
+            synchronized (this) {
+                if (frac < 1.0 && now - lastEmit < 80) return;
+                lastEmit = now;
+            }
+            try {
+                push(MAPPER.writeValueAsString(Map.of("type", "progress", "msg", msg, "frac", frac)));
+            } catch (Exception ignored) { }
+        }
+
+        /** Map core ProgressEvents (REMC sweeps, scan points) onto [lo,hi] of overall progress. */
+        Consumer<org.ce.model.ProgressEvent> sink(double lo, double hi, String label) {
+            return ev -> {
+                check();
+                if (ev instanceof org.ce.model.ProgressEvent.McSweep m && m.totalSteps > 0) {
+                    progress(label + " — round " + m.step + " / " + m.totalSteps
+                            + (m.equilibration ? " (equilibrating)" : " (averaging)"),
+                            lo + (hi - lo) * 0.9 * m.step / m.totalSteps);
+                } else if (ev instanceof org.ce.model.ProgressEvent.ScanPoint sp && sp.total > 0) {
+                    progress(label + " — point " + (sp.index + 1) + " / " + sp.total,
+                            lo + (hi - lo) * (sp.index + 1.0) / sp.total);
+                }
+            };
+        }
+
+        /** Listener for single-temperature MC runs (step is cumulative over both phases). */
+        Consumer<org.ce.model.mcs.MetropolisMC.MCSUpdate> mcListener(int nEquil, int nAvg) {
+            int total = Math.max(1, nEquil + nAvg);
+            return u -> {
+                check();
+                boolean eq = u.getPhase() == org.ce.model.mcs.MetropolisMC.MCSUpdate.Phase.EQUILIBRATION;
+                progress((eq ? "Equilibrating" : "Averaging") + " — sweep " + u.getStep() + " / " + total
+                        + String.format(Locale.ROOT, "  (accept %.1f%%)", 100 * u.getAcceptanceRate()),
+                        Math.min(0.99, (double) u.getStep() / total));
+            };
+        }
+    }
+
+    private final Map<String, Job> jobs = new ConcurrentHashMap<>();
+
+    private void handleJobStart(HttpExchange ex) throws IOException {
+        try {
+            String kind = query(ex, "kind");
+            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            Job job = new Job(java.util.UUID.randomUUID().toString());
+            if (jobs.size() > 40) jobs.values().removeIf(j -> j.done);
+            jobs.put(job.id, job);
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Map<String, Object> out = switch (kind == null ? "" : kind) {
+                        case "cvcf" -> computeCvcf(req, job);
+                        case "vij" -> computeVij(req, job);
+                        case "ternary" -> computeTernary(req, job);
+                        case "square" -> computeSquare(req, job);
+                        default -> throw new IllegalArgumentException("Unknown job kind: " + kind);
+                    };
+                    job.finish("{\"type\":\"result\",\"data\":" + MAPPER.writeValueAsString(out) + "}");
+                } catch (CancellationException ce) {
+                    job.finish("{\"type\":\"cancelled\"}");
+                } catch (Throwable t) {
+                    Throwable r = t;
+                    while (r instanceof java.lang.reflect.InvocationTargetException && r.getCause() != null) r = r.getCause();
+                    if (r instanceof CancellationException || job.isCancelled()) { job.finish("{\"type\":\"cancelled\"}"); return; }
+                    String msg = r.getMessage() != null ? r.getMessage() : r.getClass().getSimpleName();
+                    try { job.finish(MAPPER.writeValueAsString(Map.of("type", "error", "message", msg))); }
+                    catch (Exception ignored) { job.finish("{\"type\":\"error\",\"message\":\"failed\"}"); }
+                }
+            });
+            sendJson(ex, 200, Map.of("id", job.id));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private void handleJobCancel(HttpExchange ex) throws IOException {
+        Job job = jobs.get(query(ex, "id"));
+        if (job != null) job.cancelled.set(true);
+        sendJson(ex, 200, Map.of("ok", job != null));
+    }
+
+    private void handleJobEvents(HttpExchange ex) throws IOException {
+        Job job = jobs.get(query(ex, "id"));
+        if (job == null) { sendText(ex, 404, "text/plain", "unknown job"); return; }
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.sendResponseHeaders(200, 0);
+        int idx = 0;
+        try (var out = ex.getResponseBody()) {
+            while (true) {
+                String next = null;
+                boolean finished = false;
+                synchronized (job) {
+                    while (idx >= job.events.size() && !job.done) {
+                        try { job.wait(2000); } catch (InterruptedException ie) { return; }
+                        if (idx >= job.events.size() && !job.done) { next = ""; break; } // keep-alive
+                    }
+                    if (next == null && idx < job.events.size()) next = job.events.get(idx++);
+                    finished = job.done && idx >= job.events.size();
+                }
+                if (next != null) out.write((next.isEmpty() ? ": keep-alive\n\n" : "data: " + next + "\n\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                if (finished && next != null && !next.isEmpty()) { jobs.remove(job.id); return; }
+                if (finished && next == null) { jobs.remove(job.id); return; }
+            }
+        } catch (IOException clientGone) {
+            // browser closed the stream; the job keeps running unless cancelled
+        }
+    }
+
+    private static String query(HttpExchange ex, String key) {
+        String q = ex.getRequestURI().getRawQuery();
+        if (q == null) return null;
+        for (String kv : q.split("&")) {
+            int i = kv.indexOf('=');
+            if (i > 0 && kv.substring(0, i).equals(key)) return java.net.URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------

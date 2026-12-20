@@ -100,7 +100,8 @@ have interaction data included. For anything else you supply ECIs yourself.
 ## Using the web viewer
 
 ```bash
-./gradlew runWeb        # or: ./gradlew runGui
+./gradlew runGui        # app window (backend + UI in one process)
+./gradlew runWeb        # headless server for a browser tab: http://localhost:8765
 ```
 
 Opens a local page (default `http://localhost:8765`, loopback only; `--args="--port 9000 --no-open"` to change).

@@ -93,6 +93,7 @@
         </div>
       </div>
       <button id="runBtn" class="btn primary full">Run &amp; Visualize</button>
+      <div id="runProg" class="prog hidden"><div id="runBar" class="prog-bar"></div></div>
       <div id="runStatus" class="status-text">Use CLI for batch sweeps; drag any JSON, XYZ, CEC, or V_ij file anywhere onto the canvas.</div>
     </aside>
 
@@ -220,6 +221,10 @@
                 <input id="mapT" type="number" value="1273" class="ctrl sm mono" style="width:76px" />
                 <button id="runMapBtn" class="btn primary sm">Compute Map</button>
               </div>
+            </div>
+            <div id="mapProgWrap" class="hidden">
+              <div class="prog"><div id="mapBar" class="prog-bar"></div></div>
+              <div id="mapStatus" class="muted sm-txt"></div>
             </div>
             <div id="mapWrap" class="grid-half">
               <div><div id="mapTitle1" class="muted sm-txt center"></div><canvas id="mapCanvas1" class="cv-map"></canvas></div>
