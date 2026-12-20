@@ -65,18 +65,6 @@ function updateTempBadge() {
 function wireEvents() {
   $('systemSelect').onchange = () => { updateTempBadge(); setBanner('errorBanner', null); };
   $('openBtn').onclick = () => $('fileInput').click();
-  const applyTheme = dark => {
-    document.body.classList.toggle('dark', dark);
-    $('themeBtn').textContent = dark ? 'Light' : 'Dark';
-    renderAll();
-  };
-  const saved = localStorage.getItem('expmcs-theme');
-  applyTheme(saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches);
-  $('themeBtn').onclick = () => {
-    const dark = !document.body.classList.contains('dark');
-    localStorage.setItem('expmcs-theme', dark ? 'dark' : 'light');
-    applyTheme(dark);
-  };
   window.addEventListener('beforeunload', e => { if (activeJob) { e.preventDefault(); e.returnValue = ''; } });
   $('drawerBtn').onclick = () => $('drawer').classList.toggle('hidden');
   $('closeDrawerBtn').onclick = () => $('drawer').classList.add('hidden');

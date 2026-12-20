@@ -82,10 +82,6 @@ try {
   }
   await ev(`document.getElementById('exportCsvBtn').click()`); await sleep(200);
   check('CSV export on a populated tab raises no warning', !/Nothing|No /.test(await ev(`document.getElementById('toast').textContent`)));
-  const wasDark = await ev(`document.body.classList.contains('dark')`);
-  await ev(`document.getElementById('themeBtn').click()`); await sleep(200);
-  check('theme toggles and persists', (await ev(`localStorage.getItem('expmcs-theme')`)) === (wasDark ? 'light' : 'dark')
-    && (await ev(`document.body.classList.contains('dark')`)) === !wasDark);
 
   // ---- unsupported file ----
   await ev(`(async()=>{const dt=new DataTransfer();dt.items.add(new File(['x'],'a.pdf',{type:'application/pdf'}));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));})()`);
