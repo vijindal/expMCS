@@ -5,9 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.ce.ExpMcsContext;
-import org.ce.calculation.CalculationDescriptor.Property;
-import org.ce.calculation.workflow.QuaternarySquareScan;
-import org.ce.calculation.workflow.TernaryGridScan;
 import org.ce.calculation.workflow.thermo.ThermodynamicIntegrator;
 import org.ce.calculation.workflow.thermo.TimeSeriesAnalyzer;
 import org.ce.model.ModelSession;
@@ -89,7 +86,10 @@ public final class ExpMcsWebServer {
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         this.server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 
-        server.createContext("/", ex -> handleStatic(ex, "/web/index.html", "text/html; charset=utf-8"));
+        server.createContext("/", ex -> {
+            if (!"/".equals(ex.getRequestURI().getPath())) { sendText(ex, 404, "text/plain", "Not found"); return; }
+            handleStatic(ex, "/web/index.html", "text/html; charset=utf-8");
+        });
         server.createContext("/index.html", ex -> handleStatic(ex, "/web/index.html", "text/html; charset=utf-8"));
         server.createContext("/style.css", ex -> handleStatic(ex, "/web/style.css", "text/css; charset=utf-8"));
         server.createContext("/app.js", ex -> handleStatic(ex, "/web/app.js", "application/javascript; charset=utf-8"));
@@ -97,8 +97,6 @@ public final class ExpMcsWebServer {
         server.createContext("/api/systems", this::handleSystems);
         server.createContext("/api/run/cvcf", this::handleRunCvcf);
         server.createContext("/api/run/vij", this::handleRunVij);
-        server.createContext("/api/scan/ternary", this::handleTernaryScan);
-        server.createContext("/api/scan/square", this::handleSquareScan);
 
         // Async jobs: live progress (SSE) + cancel
         server.createContext("/api/job/start", this::handleJobStart);
@@ -208,6 +206,7 @@ public final class ExpMcsWebServer {
             long seed = req.has("seed") ? req.get("seed").asLong() : 42L;
             double T = dblVal(req, "T", 1273.0);
             double kappa = dblVal(req, "kappa", 0.0);
+            validateRun(L, T, nEquil, nAvg);
             String policyStr = text(req, "tempPolicy", "ALLOW_LINEAR").toUpperCase(Locale.ROOT);
             CECEvaluator.TempTermPolicy policy = CECEvaluator.TempTermPolicy.valueOf(policyStr);
 
@@ -337,6 +336,7 @@ public final class ExpMcsWebServer {
             double scale = dblVal(req, "unitScale", PairInteractionModel.RYDBERG_TO_J_PER_MOL);
             List<String> elements = readStringList(req, "elements", List.of("Al", "Ti", "V", "Nb"));
             double[] comp = readDoubleArray(req, "composition", equiatomic(K));
+            validateRun(L, T, nEquil, nAvg);
 
             Path tmp = Files.createTempFile("expmcs_vij_", ".txt");
             double[][][] v;
@@ -393,70 +393,6 @@ public final class ExpMcsWebServer {
             payload.put("diffraction", computeDiffractionBundle(positions, cfg, elements, L));
             payload.put("xyz", exportXyzDirect(positions, cfg, elements, 3.11));
             return payload;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // POST /api/scan/ternary & /api/scan/square
-    // ------------------------------------------------------------------
-
-    private void handleTernaryScan(HttpExchange ex) throws IOException {
-        try {
-            sendJson(ex, 200, computeTernary(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
-        } catch (Exception e) {
-            sendError(ex, e);
-        }
-    }
-
-    private Map<String, Object> computeTernary(JsonNode req, Job job) throws Exception {
-        {
-            ModelSession session = buildCvcfSession(req, new ArrayList<>());
-            double T = dblVal(req, "T", 1000.0);
-            int n = Math.min(12, Math.max(3, intVal(req, "n", 6)));
-            String propName = text(req, "property", "ENTHALPY").toUpperCase(Locale.ROOT);
-            TernaryGridScan.Quantity q = new TernaryGridScan.PropertyQuantity(Property.valueOf(propName));
-            var params = new org.ce.calculation.workflow.CalculationService.McsParams(
-                    intVal(req, "L", 4), intVal(req, "nEquil", 30), intVal(req, "nAvg", 60), 42L);
-            TernaryGridScan.Result res = TernaryGridScan.run(
-                    ctx.getCalculationService(), session, session.elements(), T, q, n, params, job.sink(0.0, 1.0, "Ternary scan"));
-            List<Map<String, Object>> pts = new ArrayList<>();
-            for (var p : res.points()) {
-                pts.add(Map.of("fa", p.fa(), "fb", p.fb(), "fc", p.fc(),
-                        "value", p.value(), "region", p.region().name()));
-            }
-            return Map.of(
-                    "elements", res.elements(), "T", res.temperature(),
-                    "quantity", q.label(), "skipped", res.skipped(), "points", pts);
-        }
-    }
-
-    private void handleSquareScan(HttpExchange ex) throws IOException {
-        try {
-            sendJson(ex, 200, computeSquare(MAPPER.readTree(ex.getRequestBody()), new Job("sync")));
-        } catch (Exception e) {
-            sendError(ex, e);
-        }
-    }
-
-    private Map<String, Object> computeSquare(JsonNode req, Job job) throws Exception {
-        {
-            ModelSession session = buildCvcfSession(req, new ArrayList<>());
-            double T = dblVal(req, "T", 1273.0);
-            int n = Math.min(8, Math.max(3, intVal(req, "n", 5)));
-            String propName = text(req, "property", "ENTHALPY").toUpperCase(Locale.ROOT);
-            QuaternarySquareScan.Quantity q = new QuaternarySquareScan.PropertyQuantity(Property.valueOf(propName));
-            var params = new org.ce.calculation.workflow.CalculationService.McsParams(
-                    intVal(req, "L", 4), intVal(req, "nEquil", 20), intVal(req, "nAvg", 40), 42L);
-
-            List<String> el = session.elements();
-            List<String> swapped = List.of(el.get(0), el.get(1), el.get(3), el.get(2));
-            var r1 = QuaternarySquareScan.run(ctx.getCalculationService(), session, el,
-                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, job.sink(0.0, 0.5, "Square scan A-B-C-D"));
-            var r2 = QuaternarySquareScan.run(ctx.getCalculationService(), session, swapped,
-                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, job.sink(0.5, 1.0, "Square scan A-B-D-C"));
-            return Map.of(
-                    "quantity", q.label(), "T", T,
-                    "standard", squareToMap(r1), "swapped", squareToMap(r2));
         }
     }
 
@@ -599,13 +535,6 @@ public final class ExpMcsWebServer {
         return builder.build(new SystemId(elems, struct, mod), EngineConfig.MCS, null);
     }
 
-    private static Map<String, Object> squareToMap(QuaternarySquareScan.Result r) {
-        List<Map<String, Object>> pts = new ArrayList<>();
-        for (var p : r.points()) {
-            pts.add(Map.of("X", p.x(), "Y", p.y(), "value", p.value(), "region", p.region().name()));
-        }
-        return Map.of("slotOrder", r.elements(), "points", pts, "skipped", r.skipped());
-    }
 
     private static Map<String, Object> exportSupercell(
             List<Vector3D> positions, LatticeConfig cfg, int L, List<String> elements) {
@@ -780,8 +709,6 @@ public final class ExpMcsWebServer {
                     Map<String, Object> out = switch (kind == null ? "" : kind) {
                         case "cvcf" -> computeCvcf(req, job);
                         case "vij" -> computeVij(req, job);
-                        case "ternary" -> computeTernary(req, job);
-                        case "square" -> computeSquare(req, job);
                         default -> throw new IllegalArgumentException("Unknown job kind: " + kind);
                     };
                     job.finish("{\"type\":\"result\",\"data\":" + MAPPER.writeValueAsString(out) + "}");
@@ -833,8 +760,17 @@ public final class ExpMcsWebServer {
                 if (finished && next == null) { jobs.remove(job.id); return; }
             }
         } catch (IOException clientGone) {
-            // browser closed the stream; the job keeps running unless cancelled
+            // Browser closed/reloaded: nobody can receive the result, so stop the job (no orphans).
+            job.cancelled.set(true);
         }
+    }
+
+    /** Server-side limits (mirror the UI's input ranges) so bad values never reach the engines. */
+    static void validateRun(int L, double T, int nEquil, int nAvg) {
+        if (L < 2 || L > 12) throw new IllegalArgumentException("L must be between 2 and 12 (got " + L + ").");
+        if (!(T >= 50 && T <= 10000)) throw new IllegalArgumentException("T must be between 50 and 10000 K (got " + T + ").");
+        if (nEquil < 10 || nEquil > 5000) throw new IllegalArgumentException("Equilibration sweeps must be between 10 and 5000 (got " + nEquil + ").");
+        if (nAvg < 10 || nAvg > 5000) throw new IllegalArgumentException("Averaging sweeps must be between 10 and 5000 (got " + nAvg + ").");
     }
 
     private static String query(HttpExchange ex, String key) {

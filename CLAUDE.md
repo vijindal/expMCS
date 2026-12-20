@@ -726,3 +726,14 @@ without showing a window, catching construction-time and array-index wiring
 bugs a purely computational test can't see — this is what caught the
 slot-default bug described in CHANGELOG.md's 2026-08-20 entry. Expect
 `RESULT: PASS   (0 failures)` from all three.
+
+For web-UI changes (`src/main/resources/web/**`, `ui/web/**`), start `./gradlew runWeb --args="--no-open --port 8765"` and run:
+
+```bash
+node scripts/ui-smoke.mjs
+```
+
+Drives the real page in headless Edge/Chrome over the DevTools protocol (Node >= 22): input
+validation, progress + Stop, a full run, tab rendering, exports, theme, unsupported-file
+message, and zero console errors. Expect `RESULT: PASS`. Canvas plots are not pixel-checked.
+

@@ -63,17 +63,28 @@ function updateTempBadge() {
 }
 
 function wireEvents() {
-  $('systemSelect').onchange = updateTempBadge;
-  $('themeBtn').onclick = () => {
-    const dark = document.body.classList.toggle('dark');
+  $('systemSelect').onchange = () => { updateTempBadge(); setBanner('errorBanner', null); };
+  $('openBtn').onclick = () => $('fileInput').click();
+  const applyTheme = dark => {
+    document.body.classList.toggle('dark', dark);
     $('themeBtn').textContent = dark ? 'Light' : 'Dark';
     renderAll();
   };
+  const saved = localStorage.getItem('expmcs-theme');
+  applyTheme(saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches);
+  $('themeBtn').onclick = () => {
+    const dark = !document.body.classList.contains('dark');
+    localStorage.setItem('expmcs-theme', dark ? 'dark' : 'light');
+    applyTheme(dark);
+  };
+  window.addEventListener('beforeunload', e => { if (activeJob) { e.preventDefault(); e.returnValue = ''; } });
   $('drawerBtn').onclick = () => $('drawer').classList.toggle('hidden');
   $('closeDrawerBtn').onclick = () => $('drawer').classList.add('hidden');
 
+  let cvcfVals = null;
   $('srcCvcf').onclick = () => {
     srcMode = 'cvcf';
+    if (cvcfVals) { ['lInput', 'tInput', 'eqInput', 'avInput'].forEach(id => $(id).value = cvcfVals[id]); cvcfVals = null; }
     $('srcCvcf').classList.add('active'); $('srcVij').classList.remove('active');
     $('cvcfFields').classList.remove('hidden'); $('vijFields').classList.add('hidden');
   };
@@ -81,21 +92,26 @@ function wireEvents() {
     srcMode = 'vij';
     $('srcVij').classList.add('active'); $('srcCvcf').classList.remove('active');
     $('vijFields').classList.remove('hidden'); $('cvcfFields').classList.add('hidden');
-    $('lInput').value = Math.max(5, Number($('lInput').value) || 6);
-    $('tInput').value = 800;
-    $('eqInput').value = 600;
-    $('avInput').value = 400;
+    if (!cvcfVals) {
+      cvcfVals = {}; ['lInput', 'tInput', 'eqInput', 'avInput'].forEach(id => cvcfVals[id] = $(id).value);
+      $('lInput').value = Math.max(5, Number($('lInput').value) || 6);
+      $('tInput').value = 800; $('eqInput').value = 600; $('avInput').value = 400;
+    }
+    const sys = systems.find(x => x.id === $('systemSelect').value);
+    if (sys && $('vijElements').dataset.touched !== '1') $('vijElements').value = sys.elements.split('-').join(',');
   };
   $('modeSelect').onchange = () => {
     $('kappaWrap').classList.toggle('hidden', $('modeSelect').value !== 'vcsgc');
   };
+  $('vijElements').addEventListener('input', () => { $('vijElements').dataset.touched = '1'; });
   $('vijFileInput').onchange = async e => {
     const f = e.target.files[0];
     if (f) { uploadedVij = await f.text(); $('runStatus').textContent = `Loaded ${f.name}`; }
   };
 
   $('runBtn').onclick = runSimulation;
-  $('runMapBtn').onclick = runCompositionMap;
+  ['lInput', 'tInput', 'eqInput', 'avInput', 'kappaInput', 'vijElements'].forEach(id =>
+    $(id).addEventListener('keydown', e => { if (e.key === 'Enter') runSimulation(); }));
   $('clusterSpSelect').onchange = drawClusters;
 
   $('sqNeutronBtn').onclick = () => {
@@ -158,6 +174,8 @@ async function handleFile(file) {
       $('srcVij').click();
       $('drawer').classList.remove('hidden');
       $('runStatus').textContent = `Loaded V_ij file: ${file.name}. Click Run & Visualize.`;
+    } else if (!file.name.endsWith('.json')) {
+      setBanner('errorBanner', `Unsupported file "${file.name}". Use a result .json, .xyz snapshot, CEC hamiltonian.json, or V_ij .txt.`);
     } else if (file.name.endsWith('.json')) {
       const obj = JSON.parse(txt);
       if (obj.cecTerms) {
@@ -171,7 +189,7 @@ async function handleFile(file) {
       }
     }
   } catch (e) {
-    setBanner('errorBanner', 'File error: ' + e.message);
+    setBanner('errorBanner', `Could not read "${file.name}": ${e.message}`);
   }
 }
 
@@ -212,9 +230,10 @@ async function runJob(kind, body, onProgress) {
   const id = start.id;
   return new Promise((resolve, reject) => {
     const es = new EventSource('/api/job/events?id=' + id);
-    activeJob = { id, es };
     let settled = false;
     const end = fn => { if (settled) return; settled = true; es.close(); activeJob = null; fn(); };
+    // Stop answers immediately in the UI; the backend stops at its next checkpoint.
+    activeJob = { id, es, abort: () => end(() => reject(new Error('Cancelled'))) };
     es.onmessage = m => {
       const ev = JSON.parse(m.data);
       if (ev.type === 'progress') onProgress(ev.msg, ev.frac);
@@ -227,7 +246,9 @@ async function runJob(kind, body, onProgress) {
 }
 
 function cancelJob() {
-  if (activeJob) fetch('/api/job/cancel?id=' + activeJob.id, { method: 'POST' });
+  if (!activeJob) return;
+  fetch('/api/job/cancel?id=' + activeJob.id, { method: 'POST' }).catch(() => {});
+  activeJob.abort();
 }
 
 function setBar(barId, frac) {
@@ -242,9 +263,20 @@ function setRunning(btn, running, idleLabel) {
   btn.classList.toggle('primary', !running);
 }
 
+function checkInputs() {
+  const rng = [['lInput', 'L', 2, 12], ['tInput', 'T', 50, 10000], ['eqInput', 'Equilibration sweeps', 10, 5000], ['avInput', 'Averaging sweeps', 10, 5000]];
+  for (const [id, name, lo, hi] of rng) {
+    const v = Number($(id).value);
+    if (!Number.isFinite(v) || $(id).value === '' || v < lo || v > hi) return `${name} must be between ${lo} and ${hi}.`;
+  }
+  return null;
+}
+
 async function runSimulation() {
-  if (activeJob) { cancelJob(); $('runStatus').textContent = 'Stopping…'; return; }
+  if (activeJob) { cancelJob(); return; }
   setBanner('errorBanner', null);
+  const bad = checkInputs();
+  if (bad) { setBanner('errorBanner', bad); $('runStatus').textContent = 'Fix the inputs and run again.'; return; }
   setRunning($('runBtn'), true, 'Run & Visualize');
   $('runBtn').disabled = false;
   $('runProg').classList.remove('hidden');
@@ -289,45 +321,6 @@ async function runSimulation() {
   }
 }
 
-async function runCompositionMap() {
-  if (activeJob) { cancelJob(); $('mapStatus').textContent = 'Stopping…'; return; }
-  setBanner('errorBanner', null);
-  setRunning($('runMapBtn'), true, 'Compute Map');
-  $('mapProgWrap').classList.remove('hidden');
-  setBar('mapBar', -1);
-  $('mapStatus').textContent = 'Starting…';
-  const mapProgress = (msg, frac) => { $('mapStatus').textContent = msg; setBar('mapBar', frac); };
-  try {
-    const sysId = $('systemSelect').value;
-    const sys = systems.find(s => s.id === sysId);
-    const k = sys ? sys.numComp : 3;
-    const prop = $('mapProp').value;
-    const T = Number($('mapT').value);
-    if (k === 3) {
-      const data = await runJob('ternary',
-        { systemId: sysId, T, property: prop, n: 6, L: 4, nEquil: 20, nAvg: 40 }, mapProgress);
-      $('mapTitle1').textContent = `${data.elements.join('-')} · ${data.quantity} (${T} K)`;
-      $('mapTitle2').textContent = '';
-      drawTernaryMap($('mapCanvas1'), data);
-      const ctx2 = $('mapCanvas2').getContext('2d'); ctx2.clearRect(0, 0, $('mapCanvas2').width, $('mapCanvas2').height);
-    } else if (k === 4) {
-      const data = await runJob('square',
-        { systemId: sysId, T, property: prop, n: 5, L: 4, nEquil: 20, nAvg: 40 }, mapProgress);
-      $('mapTitle1').textContent = `${data.standard.slotOrder.join('-')} (${T} K)`;
-      $('mapTitle2').textContent = `${data.swapped.slotOrder.join('-')} (swapped)`;
-      drawSquareMap($('mapCanvas1'), data.standard);
-      drawSquareMap($('mapCanvas2'), data.swapped);
-    } else {
-      throw new Error('Select a ternary (3c) or quaternary (4c) system for composition maps.');
-    }
-  } catch (e) {
-    if (e.message !== 'Cancelled') setBanner('errorBanner', e.message);
-  } finally {
-    setRunning($('runMapBtn'), false, 'Compute Map');
-    $('mapProgWrap').classList.add('hidden');
-  }
-}
-
 function applyPayload(data) {
   state = data;
   visibleSp = (data.elements || []).map(() => true);
@@ -340,7 +333,7 @@ function applyPayload(data) {
   $('kpiESub').textContent = Number.isFinite(k.stdEnthalpy) ? `σ = ±${fmt(k.stdEnthalpy, 1)} J/mol` : (data.mode || '');
   if (Number.isFinite(k.entropy)) {
     $('kpiS').textContent = `S = ${fmt(k.entropy, 3)}`;
-    $('kpiSSub').textContent = Number.isFinite(k.gibbsEnergy) ? `G = ${Math.round(k.gibbsEnergy).toLocaleString()} J/mol` : 'J/(mol·K)';
+    $('kpiSSub').textContent = 'J/(mol·K)' + (Number.isFinite(k.gibbsEnergy) ? ` · G = ${Math.round(k.gibbsEnergy).toLocaleString()} J/mol` : '');
   } else if (data.b2Lro && data.b2Lro.length) {
     const maxEta = Math.max(...data.b2Lro);
     $('kpiS').textContent = `η_max = ${fmt(maxEta, 3)}`;
@@ -474,7 +467,7 @@ function drawClusters() {
   const el = $('clusterSpSelect').value;
   const cl = state.clusters && state.clusters[el];
   if (!cl) { $('clusterMeta').textContent = ''; return; }
-  $('clusterMeta').textContent = `atoms=${cl.totalSoluteAtoms} · clusters=${cl.clusterCount} · largest=${cl.largestClusterSize} · ⟨s⟩_w=${fmt(cl.weightAvgClusterSize, 2)} · percolates=${cl.percolates}`;
+  $('clusterMeta').textContent = `${el} atoms=${cl.totalSoluteAtoms} (of all sites) · clusters=${cl.clusterCount} · largest=${cl.largestClusterSize} · ⟨s⟩_w=${fmt(cl.weightAvgClusterSize, 2)} · percolates=${cl.percolates}`;
   const entries = Object.entries(cl.sizeCounts || {}).slice(0, 10);
   if (!entries.length) return;
   const maxV = Math.max(...entries.map(e => e[1]));
@@ -488,132 +481,130 @@ function drawClusters() {
   });
 }
 
+function niceTicks(min, max, n = 5) {
+  const span = (max - min) || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), norm = raw / mag;
+  const step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag, out = [];
+  for (let v = Math.ceil(min / step - 1e-9) * step; v <= max + step * 1e-9; v += step) out.push(+v.toPrecision(12));
+  return out;
+}
+function tickLabel(v) {
+  const a = Math.abs(v);
+  return a >= 1000 ? Math.round(v).toLocaleString() : (a >= 1 || a === 0 ? +v.toFixed(2) : +v.toPrecision(2)).toString();
+}
+function colorAt(t) {
+  t = Math.max(0, Math.min(1, t));
+  return `rgb(${Math.round(15 + 230 * t)},${Math.round(45 + 170 * t)},${Math.round(95 + 40 * (1 - t) - 65 * t * t)})`;
+}
+
 function drawDiffraction() {
   const c = $('sqCanvas');
   if (!state || !state.diffraction || !c.offsetParent) return;
-  const d = state.diffraction;
-  const grid = sqMode === 'neutron' ? d.h0lNeutron : d.h0lXray;
+  const d = state.diffraction, neutron = sqMode === 'neutron';
+  const grid = neutron ? d.h0lNeutron : d.h0lXray;
   const { ctx, w, h } = fit(c);
   ctx.clearRect(0, 0, w, h);
-  const N = d.gridN, padL = 36, padB = 24, pw = w - padL - 12, ph = h - padB - 12;
-  const cw = pw / N, ch = ph / N;
+  const N = d.gridN, padL = 44, padB = 34, padR = 62, padT = 10;
+  const pw = w - padL - padR, ph = h - padB - padT, cw = pw / N, ch = ph / N;
   let vmax = 1e-9;
   for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) vmax = Math.max(vmax, grid[i][j]);
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; i < N; i++)
     for (let j = 0; j < N; j++) {
-      const t = Math.pow(grid[i][j] / vmax, 0.55);
-      const r = Math.round(15 + 230 * t), g = Math.round(45 + 170 * t), b = Math.round(95 + 40 * (1 - t) - 65 * t * t);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(padL + i*cw, 8 + (N - 1 - j)*ch, cw + 0.6, ch + 0.6);
+      ctx.fillStyle = colorAt(Math.pow(grid[i][j] / vmax, 0.55));
+      ctx.fillRect(padL + i * cw, padT + (N - 1 - j) * ch, cw + 0.6, ch + 0.6);
     }
+  const fg = css('--muted', '#6b7280');
+  ctx.fillStyle = fg; ctx.strokeStyle = fg; ctx.font = '11px monospace';
+  const [lo, hi] = d.hRange;
+  for (const v of niceTicks(lo, hi, 6)) {
+    const x = padL + (v - lo) / (hi - lo) * pw, y = padT + ph - (v - lo) / (hi - lo) * ph;
+    ctx.textAlign = 'center'; ctx.fillText(tickLabel(v), x, h - padB + 13);
+    ctx.textAlign = 'right'; ctx.fillText(tickLabel(v), padL - 5, y + 4);
   }
-  ctx.fillStyle = css('--muted', '#6b7280'); ctx.font = '11px monospace'; ctx.textAlign = 'center';
-  ctx.fillText(`h (${d.hRange[0]} .. ${d.hRange[1]})`, padL + pw/2, h - 6);
-  $('sqCaption').textContent = `${sqMode === 'neutron' ? 'Neutron' : 'X-ray'} I(0,0,1) = ${fmt(sqMode === 'neutron' ? d.iNeutH : d.iXrayH, 2)} (off-peak neutron I(0,0,0.5) = ${fmt(d.iNeutOff, 2)})`;
+  ctx.textAlign = 'center'; ctx.fillText('h (r.l.u.)', padL + pw / 2, h - 5);
+  ctx.save(); ctx.translate(11, padT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText('l (r.l.u.)', 0, 0); ctx.restore();
+  const bx = w - padR + 14, bw = 12;
+  for (let k = 0; k < ph; k++) { ctx.fillStyle = colorAt(1 - k / ph); ctx.fillRect(bx, padT + k, bw, 1.5); }
+  ctx.fillStyle = fg; ctx.textAlign = 'left';
+  ctx.fillText(tickLabel(vmax), bx + bw + 3, padT + 8);
+  ctx.fillText('0', bx + bw + 3, padT + ph);
+  $('sqCaption').textContent = neutron
+    ? `Neutron: I(0,0,1) = ${fmt(d.iNeutH, 2)}; off-peak I(0,0,0.5) = ${fmt(d.iNeutOff, 2)}. Colour = diffuse intensity (arb. units, gamma-scaled).`
+    : `X-ray: I(0,0,1) = ${fmt(d.iXrayH, 2)}. Colour = diffuse intensity (arb. units, gamma-scaled).`;
 
-  // Powder Debye
-  const pc = $('powderCanvas');
-  const pf = fit(pc);
+  const pc = $('powderCanvas'), pf = fit(pc);
   pf.ctx.clearRect(0, 0, pf.w, pf.h);
-  const pArr = sqMode === 'neutron' ? d.powderNeutron : d.powderXray;
-  const laue = sqMode === 'neutron' ? d.laueNeutron : d.laueXray;
-  const ymax = Math.max(laue * 1.6, ...pArr) * 1.05;
-  const pL = 38, pB = 24, ppw = pf.w - pL - 12, pph = pf.h - pB - 12;
-  pf.ctx.strokeStyle = css('--border', '#e5e7eb');
-  pf.ctx.beginPath(); pf.ctx.moveTo(pL, 8); pf.ctx.lineTo(pL, pf.h - pB); pf.ctx.lineTo(pf.w - 12, pf.h - pB); pf.ctx.stroke();
-  pf.ctx.setLineDash([4, 4]); pf.ctx.strokeStyle = css('--muted', '#6b7280');
-  const ly0 = pf.h - pB - (laue / ymax) * pph;
-  pf.ctx.beginPath(); pf.ctx.moveTo(pL, ly0); pf.ctx.lineTo(pL + ppw, ly0); pf.ctx.stroke(); pf.ctx.setLineDash([]);
-  pf.ctx.strokeStyle = css('--primary', '#0f766e'); pf.ctx.lineWidth = 2; pf.ctx.beginPath();
-  pArr.forEach((v, i) => {
-    const x = pL + (i / (pArr.length - 1)) * ppw;
-    const y = pf.h - pB - (v / ymax) * pph;
-    if (i === 0) pf.ctx.moveTo(x, y); else pf.ctx.lineTo(x, y);
-  });
-  pf.ctx.stroke();
-  pf.ctx.fillStyle = css('--muted', '#6b7280'); pf.ctx.font = '11px monospace'; pf.ctx.textAlign = 'center';
-  pf.ctx.fillText('q (Å⁻¹)', pL + ppw/2, pf.h - 6);
+  const pArr = neutron ? d.powderNeutron : d.powderXray, laue = neutron ? d.laueNeutron : d.laueXray;
+  const ymax = Math.max(laue * 1.6, ...pArr) * 1.05, q = d.q, qmin = q[0], qmax = q[q.length - 1];
+  const pL = 48, pB = 34, pT = 22, ppw = pf.w - pL - 14, pph = pf.h - pB - pT, P = pf.ctx;
+  const X = v => pL + (v - qmin) / (qmax - qmin) * ppw, Y = v => pT + pph - v / ymax * pph;
+  P.font = '11px monospace'; P.fillStyle = fg; P.strokeStyle = css('--border', '#e5e7eb'); P.lineWidth = 1;
+  for (const v of niceTicks(0, ymax, 4)) { P.beginPath(); P.moveTo(pL, Y(v)); P.lineTo(pL + ppw, Y(v)); P.stroke(); P.textAlign = 'right'; P.fillText(tickLabel(v), pL - 5, Y(v) + 4); }
+  for (const v of niceTicks(qmin, qmax, 6)) { P.textAlign = 'center'; P.fillText(tickLabel(v), X(v), pf.h - pB + 13); }
+  P.textAlign = 'center'; P.fillText('q (Å⁻¹)', pL + ppw / 2, pf.h - 5);
+  P.save(); P.translate(11, pT + pph / 2); P.rotate(-Math.PI / 2); P.fillText('I(q) (arb. units)', 0, 0); P.restore();
+  P.setLineDash([4, 4]); P.strokeStyle = fg; P.beginPath(); P.moveTo(pL, Y(laue)); P.lineTo(pL + ppw, Y(laue)); P.stroke(); P.setLineDash([]);
+  P.strokeStyle = css('--primary', '#0f766e'); P.lineWidth = 2; P.beginPath();
+  pArr.forEach((v, i) => { const x = X(q[i]), y = Y(v); i ? P.lineTo(x, y) : P.moveTo(x, y); });
+  P.stroke(); P.lineWidth = 1;
+  legend(P, pL + 8, 10, [{ name: 'Debye I(q) incl. SRO', color: css('--primary', '#0f766e') }, { name: 'Laue (random-alloy) level', color: fg, dash: true }]);
 
-  // S_αβ(0,0,1) readout
   const els = state.elements || [];
   let rows = '';
-  for (let i = 0; i < els.length; i++) {
-    for (let j = i + 1; j < els.length; j++) {
-      rows += `<div class="kv-row"><span class="muted">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
-    }
-  }
+  for (let i = 0; i < els.length; i++)
+    for (let j = i + 1; j < els.length; j++)
+      rows += `<div class="kv-row"><span class="muted" title="Partial structure factor at the B2 superlattice point">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
   $('shReadout').innerHTML = rows;
 }
 
-function drawLinePlot(canvas, xs, seriesList) {
+function legend(ctx, x, y, items) {
+  ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+  let cx = x;
+  for (const it of items) {
+    ctx.strokeStyle = it.color; ctx.lineWidth = 2; ctx.setLineDash(it.dash ? [4, 3] : []);
+    ctx.beginPath(); ctx.moveTo(cx, y); ctx.lineTo(cx + 18, y); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+    ctx.fillStyle = css('--fg', '#1f2937'); ctx.fillText(it.name, cx + 22, y + 4);
+    cx += 30 + ctx.measureText(it.name).width;
+  }
+}
+
+/** left/right: { label, series:[{name,y,color}] }. A right axis keeps S (~10) and Cv (~0.01) both readable. */
+function drawLinePlot(canvas, xs, left, right) {
   if (!canvas.offsetParent || xs.length < 2) return;
   const { ctx, w, h } = fit(canvas);
   ctx.clearRect(0, 0, w, h);
-  const allY = seriesList.flatMap(s => s.y).filter(Number.isFinite);
-  if (!allY.length) return;
-  const xmin = Math.min(...xs), xmax = Math.max(...xs);
-  const ymin = Math.min(...allY), ymax = Math.max(...allY);
-  const dy = (ymax - ymin) || 1;
-  const pL = 58, pB = 26, pw = w - pL - 16, ph = h - pB - 14;
-  ctx.strokeStyle = css('--border', '#e5e7eb');
-  ctx.beginPath(); ctx.moveTo(pL, 10); ctx.lineTo(pL, h - pB); ctx.lineTo(w - 16, h - pB); ctx.stroke();
-  seriesList.forEach(s => {
-    ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.beginPath();
-    let started = false;
-    s.y.forEach((yv, i) => {
-      if (!Number.isFinite(yv)) return;
-      const x = pL + ((xs[i] - xmin) / ((xmax - xmin) || 1)) * pw;
-      const y = h - pB - ((yv - ymin) / dy) * ph;
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
+  const pL = 64, pR = right ? 64 : 16, pT = 26, pB = 36, pw = w - pL - pR, ph = h - pT - pB;
+  const xmin = Math.min(...xs), xmax = Math.max(...xs), X = v => pL + (v - xmin) / ((xmax - xmin) || 1) * pw;
+  const fg = css('--muted', '#6b7280'), bd = css('--border', '#e5e7eb');
+  const range = ax => {
+    const ys = ax.series.flatMap(s => s.y).filter(Number.isFinite);
+    let lo = Math.min(...ys), hi = Math.max(...ys);
+    if (!ys.length) { lo = 0; hi = 1; }
+    if (lo === hi) { lo -= 1; hi += 1; }
+    const pad = (hi - lo) * 0.06; return [lo - pad, hi + pad];
+  };
+  ctx.font = '11px monospace';
+  const lr = range(left), rr = right ? range(right) : null;
+  const YL = v => pT + ph - (v - lr[0]) / (lr[1] - lr[0]) * ph;
+  const YR = v => pT + ph - (v - rr[0]) / (rr[1] - rr[0]) * ph;
+  for (const v of niceTicks(lr[0], lr[1], 5)) {
+    ctx.strokeStyle = bd; ctx.beginPath(); ctx.moveTo(pL, YL(v)); ctx.lineTo(pL + pw, YL(v)); ctx.stroke();
+    ctx.fillStyle = fg; ctx.textAlign = 'right'; ctx.fillText(tickLabel(v), pL - 5, YL(v) + 4);
+  }
+  if (right) for (const v of niceTicks(rr[0], rr[1], 5)) { ctx.fillStyle = right.series[0].color; ctx.textAlign = 'left'; ctx.fillText(tickLabel(v), pL + pw + 5, YR(v) + 4); }
+  for (const v of xs) { ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.fillText(Math.round(v), X(v), pT + ph + 14); ctx.strokeStyle = fg; ctx.beginPath(); ctx.moveTo(X(v), pT + ph); ctx.lineTo(X(v), pT + ph + 3); ctx.stroke(); }
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.fillText('T (K)', pL + pw / 2, h - 4);
+  ctx.save(); ctx.translate(12, pT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(left.label, 0, 0); ctx.restore();
+  if (right) { ctx.save(); ctx.translate(w - 8, pT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(right.label, 0, 0); ctx.restore(); }
+  const draw = (ax, Y) => ax.series.forEach(s => {
+    ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.beginPath(); let started = false;
+    s.y.forEach((yv, i) => { if (!Number.isFinite(yv)) return; const x = X(xs[i]), y = Y(yv); if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); });
+    ctx.stroke(); ctx.fillStyle = s.color;
+    s.y.forEach((yv, i) => { if (Number.isFinite(yv)) { ctx.beginPath(); ctx.arc(X(xs[i]), Y(yv), 3, 0, 7); ctx.fill(); } });
+    ctx.lineWidth = 1;
   });
-  ctx.fillStyle = css('--muted', '#6b7280'); ctx.font = '10.5px monospace';
-  ctx.textAlign = 'right'; ctx.fillText(ymax.toFixed(1), pL - 6, 14); ctx.fillText(ymin.toFixed(1), pL - 6, h - pB);
-  ctx.textAlign = 'center'; ctx.fillText('T (K)', pL + pw/2, h - 7);
-}
-
-function drawTernaryMap(canvas, data) {
-  const { ctx, w, h } = fit(canvas);
-  ctx.clearRect(0, 0, w, h);
-  const cx = w/2, r = Math.min(w * 0.72, h * 0.85);
-  const top = [cx, (h - r * 0.866)/2], left = [cx - r/2, top[1] + r * 0.866], right = [cx + r/2, top[1] + r * 0.866];
-  const vals = data.points.map(p => p.value).filter(Number.isFinite);
-  const vmin = Math.min(...vals), vmax = Math.max(...vals), dv = (vmax - vmin) || 1;
-  ctx.beginPath(); ctx.moveTo(...top); ctx.lineTo(...left); ctx.lineTo(...right); ctx.closePath();
-  ctx.strokeStyle = css('--border', '#9ca3af'); ctx.stroke();
-  for (const p of data.points) {
-    if (!Number.isFinite(p.value)) continue;
-    const x = p.fa * left[0] + p.fb * right[0] + p.fc * top[0];
-    const y = p.fa * left[1] + p.fb * right[1] + p.fc * top[1];
-    const t = (p.value - vmin) / dv;
-    ctx.fillStyle = `rgb(${Math.round(15 + 225*t)},${Math.round(118 + 60*(1-Math.abs(t-0.5)*2))},${Math.round(110 + 90*(1-t))})`;
-    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = css('--fg', '#1f2937'); ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(data.elements[2], top[0], top[1] - 10);
-  ctx.fillText(data.elements[0], left[0] - 16, left[1] + 4);
-  ctx.fillText(data.elements[1], right[0] + 16, right[1] + 4);
-}
-
-function drawSquareMap(canvas, data) {
-  const { ctx, w, h } = fit(canvas);
-  ctx.clearRect(0, 0, w, h);
-  const sz = Math.min(w, h) - 60, x0 = (w - sz)/2, y0 = (h - sz)/2;
-  const vals = data.points.map(p => p.value).filter(Number.isFinite);
-  const vmin = Math.min(...vals), vmax = Math.max(...vals), dv = (vmax - vmin) || 1;
-  const step = sz / Math.max(1, Math.sqrt(data.points.length) - 1);
-  for (const p of data.points) {
-    if (!Number.isFinite(p.value)) continue;
-    const t = (p.value - vmin) / dv;
-    ctx.fillStyle = `rgb(${Math.round(15 + 225*t)},${Math.round(118 + 60*(1-Math.abs(t-0.5)*2))},${Math.round(110 + 90*(1-t))})`;
-    ctx.fillRect(x0 + p.X * sz - step/2, y0 + (1 - p.Y) * sz - step/2, step + 1, step + 1);
-  }
-  ctx.strokeStyle = css('--fg', '#1f2937'); ctx.strokeRect(x0, y0, sz, sz);
-  const so = data.slotOrder;
-  ctx.fillStyle = css('--fg', '#1f2937'); ctx.font = 'bold 11.5px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(so[0], x0 - 14, y0 + 6); ctx.fillText(so[1], x0 - 14, y0 + sz + 4);
-  ctx.fillText(so[2], x0 + sz + 14, y0 + sz + 4); ctx.fillText(so[3], x0 + sz + 14, y0 + 6);
+  draw(left, YL);
+  if (right) draw(right, YR);
+  legend(ctx, pL + 6, 12, [...left.series, ...(right ? right.series : [])].map(s => ({ name: s.name, color: s.color })));
 }
 
 function renderAll() {
@@ -622,36 +613,65 @@ function renderAll() {
   const ser = state.series || [];
   if (ser.length >= 2) {
     const Ts = ser.map(s => s.T);
-    drawLinePlot($('hgCanvas'), Ts, [{ y: ser.map(s => s.H), color: '#0f766e' }, { y: ser.map(s => s.G), color: '#2563eb' }]);
-    drawLinePlot($('scvCanvas'), Ts, [{ y: ser.map(s => s.S), color: '#059669' }, { y: ser.map(s => s.Cv), color: '#d97706' }]);
+    drawLinePlot($('hgCanvas'), Ts, { label: 'J/mol', series: [{ name: 'H (enthalpy)', y: ser.map(s => s.H), color: '#0f766e' }, { name: 'G (Gibbs energy)', y: ser.map(s => s.G), color: '#2563eb' }] });
+    drawLinePlot($('scvCanvas'), Ts, { label: 'S  (J/mol·K)', series: [{ name: 'S (entropy)', y: ser.map(s => s.S), color: '#059669' }] },
+      { label: 'Cv  (J/mol·K)', series: [{ name: 'Cv (heat capacity)', y: ser.map(s => s.Cv), color: '#d97706' }] });
   }
+}
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2500);
 }
 
 function download(name, content, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type }));
   a.download = name; a.click();
+  toast(`Saved ${name}`);
 }
 
+function activeTab() { return document.querySelector('.tab.active').dataset.tab; }
+const ts = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+
 function exportCsv() {
-  if (!state) return;
-  const rows = (state.series && state.series.length)
-    ? ['T,H,S,G,Cv,acceptRate', ...state.series.map(p => `${p.T},${p.H},${p.S},${p.G},${p.Cv},${p.acceptRate}`)]
-    : ['cfName,probability,reference,alpha', ...(state.multipointSro || []).map(m => `${m.cfName},${m.probability},${m.reference},${m.alpha}`)];
-  download('expmcs_export.csv', rows.join('\n'), 'text/csv');
+  if (!state) return toast('Nothing to export yet — run a simulation or open a file.');
+  const tab = activeTab(), els = state.elements || [];
+  let rows, name;
+  if (tab === 'curves') {
+    if (!(state.series && state.series.length)) return toast('No temperature series in this result (use a replica-exchange run).');
+    rows = ['T_K,H_J_per_mol,S_J_per_mol_K,G_J_per_mol,Cv_J_per_mol_K,accept_rate',
+      ...state.series.map(p => [p.T, p.H, p.S, p.G, p.Cv, p.acceptRate].map(v => fmt(v, 6)).join(','))];
+    name = 'curves';
+  } else if (tab === 'diffraction') {
+    const d = state.diffraction; if (!d) return toast('No diffraction data in this result.');
+    rows = ['q_inv_A,I_neutron,I_xray', ...d.q.map((q, i) => [q, d.powderNeutron[i], d.powderXray[i]].map(v => fmt(v, 6)).join(','))];
+    name = 'powder_Iq';
+  } else {
+    const pairs = (state.sro && state.sro['1NN']) || [];
+    rows = ['type,name,probability,reference,alpha',
+      ...pairs.map(p => `pair_1NN,${els[p.i]}-${els[p.j]},,,${fmt(p.alpha, 6)}`),
+      ...(state.multipointSro || []).map(m => `multipoint,${m.cfName},${fmt(m.probability, 6)},${fmt(m.reference, 6)},${fmt(m.alpha, 6)}`)];
+    name = 'order_sro';
+  }
+  download(`expmcs_${name}_${ts()}.csv`, rows.join('\n'), 'text/csv');
 }
 
 function exportXyz() {
-  if (state && state.xyz) download('expmcs_supercell.xyz', state.xyz, 'text/plain');
+  if (state && state.xyz) download(`expmcs_supercell_${ts()}.xyz`, state.xyz, 'text/plain');
+  else toast('No atom snapshot in this result.');
 }
 
 function exportPng() {
   const activePanel = document.querySelector('.panel:not(.hidden)');
-  const cv = activePanel && activePanel.querySelector('canvas');
-  if (!cv) return;
-  const a = document.createElement('a');
-  a.href = cv.toDataURL('image/png');
-  a.download = 'expmcs_plot.png'; a.click();
+  const cvs = activePanel ? [...activePanel.querySelectorAll('canvas')].filter(c => c.offsetParent) : [];
+  if (!cvs.length || !state) return toast('Nothing to export yet.');
+  cvs.forEach(cv => {
+    const a = document.createElement('a');
+    a.href = cv.toDataURL('image/png');
+    a.download = `expmcs_${activeTab()}_${cv.id.replace('Canvas', '')}_${ts()}.png`; a.click();
+  });
+  toast(`Saved ${cvs.length} image${cvs.length > 1 ? 's' : ''}`);
 }
 
 function animate() {

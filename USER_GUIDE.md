@@ -107,7 +107,7 @@ have interaction data included. For anything else you supply ECIs yourself.
 Opens a local page (default `http://localhost:8765`, loopback only; `--args="--port 9000 --no-open"` to change).
 Click **Quick Run** to run a Monte Carlo simulation (REMC, CMC, SGMC or VC-SGC), or drag and
 drop CLI JSON output, an `.xyz` snapshot, a CEC `hamiltonian.json`, or a BraWl `*_V_ijs.txt`
-file onto the page. Tabs: Order & 3D Supercell, Diffraction S(q), Curves (T / REMC), Composition Maps.
+file onto the page. Tabs: Order & 3D Supercell, Diffraction S(q), Curves (T / REMC).
 CSV, XYZ and PNG exports are in the tab bar.
 
 ## Using the command line

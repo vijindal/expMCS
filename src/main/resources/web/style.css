@@ -127,7 +127,6 @@ canvas { display: block; width: 100%; }
 .cv-sq { height: 320px; border: 1px solid var(--border); border-radius: 6px; }
 .cv-pow { height: 240px; }
 .cv-plot { height: 240px; }
-.cv-map { height: 300px; }
 
 .species-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .sp-pill {
@@ -157,4 +156,14 @@ tr:last-child td { border-bottom: 0; }
   .shell { flex-direction: column; }
   .drawer { width: 100%; border-right: 0; border-bottom: 1px solid var(--border); }
   .grid-main, .grid-half { grid-template-columns: 1fr; }
+}
+
+.toast {
+  position: fixed; right: 16px; bottom: 16px; z-index: 60; padding: 8px 14px; border-radius: 6px;
+  background: var(--fg); color: var(--bg); font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+}
+details > summary { cursor: pointer; margin-bottom: 6px; }
+label[title], .kpi-l[title], .seg-btn[title] { cursor: help; }
+.btn:focus-visible, .tab:focus-visible, .seg-btn:focus-visible, .ctrl:focus-visible, .sp-pill:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 1px;
 }

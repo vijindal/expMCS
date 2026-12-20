@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>expMCS — Minimal Visual Viewer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%230f766e%27/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body class="light">
@@ -17,10 +18,8 @@
     </div>
     <div class="actions">
       <button id="themeBtn" class="btn ghost" title="Toggle light/dark">Dark</button>
-      <label class="btn ghost file-btn">
-        Open JSON / XYZ / CEC
-        <input id="fileInput" type="file" accept=".json,.xyz,.txt" hidden />
-      </label>
+      <button id="openBtn" class="btn ghost" title="Open a result JSON, .xyz snapshot, CEC hamiltonian.json, or BraWl *_V_ijs.txt (or just drag it onto the page)">Open file…</button>
+      <input id="fileInput" type="file" accept=".json,.xyz,.txt" hidden />
       <button id="drawerBtn" class="btn primary">Quick Run</button>
     </div>
   </header>
@@ -32,33 +31,33 @@
         <button id="closeDrawerBtn" class="icon-btn">✕</button>
       </div>
       <div class="field">
-        <label>Hamiltonian Type</label>
+        <label>Interactions</label>
         <div class="seg">
-          <button id="srcCvcf" class="seg-btn active">CVCF CEC</button>
-          <button id="srcVij" class="seg-btn">BraWl V_ij</button>
+          <button id="srcCvcf" class="seg-btn active" title="Cluster-expansion Hamiltonian from the workspace (or a dropped hamiltonian.json).">Cluster expansion</button>
+          <button id="srcVij" class="seg-btn" title="Static pair interactions from a BraWl *_V_ijs.txt file (6 shells, Rydberg).">Pair file (V_ij)</button>
         </div>
       </div>
       <div id="cvcfFields">
         <div class="field">
-          <label>Ensemble Mode</label>
+          <label title="Sampling method. REMC runs several temperatures at once and also gives S, G and Cv. CMC = fixed composition. SGMC = fixed chemical potential. VC-SGC = chemical potential plus a composition-variance penalty.">Method</label>
           <select id="modeSelect" class="ctrl full">
-            <option value="remc_exact">REMC (EXACT_T_DEPENDENT)</option>
-            <option value="remc_naive">REMC (NAIVE_STATIC ablation)</option>
-            <option value="cmc">Canonical Metropolis (CMC)</option>
-            <option value="sgmc">Semi-Grand Canonical (SGMC)</option>
-            <option value="vcsgc">VC-SGC (κ variance-constrained)</option>
+            <option value="remc_exact">Replica exchange — T-dependent ECI (recommended)</option>
+            <option value="remc_naive">Replica exchange — static ECI (comparison only)</option>
+            <option value="cmc">Canonical Metropolis (fixed composition)</option>
+            <option value="sgmc">Semi-grand canonical (fixed chemical potential)</option>
+            <option value="vcsgc">Variance-constrained semi-grand (κ)</option>
           </select>
         </div>
         <div class="field">
-          <label>TempTermPolicy</label>
+          <label title="How temperature-dependent interaction terms (E = a + b·T) are treated.">Temperature-dependent ECI</label>
           <select id="policySelect" class="ctrl full mono">
-            <option value="ALLOW_LINEAR">ALLOW_LINEAR (warn)</option>
-            <option value="STRICT_STATIC">STRICT_STATIC (b = 0 only)</option>
-            <option value="STATIC_A_ONLY">STATIC_A_ONLY (a only)</option>
+            <option value="ALLOW_LINEAR">Use a + b·T (warn)</option>
+            <option value="STRICT_STATIC">Require b = 0 (error otherwise)</option>
+            <option value="STATIC_A_ONLY">Ignore b, use a only</option>
           </select>
         </div>
         <div id="kappaWrap" class="field hidden">
-          <label>VC-SGC κ (J/mol)</label>
+          <label title="Strength of the composition-variance constraint. Larger κ pins the composition more tightly.">κ (J/mol)</label>
           <input id="kappaInput" type="number" value="80000" step="5000" class="ctrl full mono" />
         </div>
       </div>
@@ -74,21 +73,21 @@
       </div>
       <div class="row2">
         <div class="field">
-          <label>L (cells)</label>
+          <label title="Supercell edge in BCC cells (sites = 2·L³).">L (cells, 2–12)</label>
           <input id="lInput" type="number" value="4" min="2" max="12" class="ctrl full mono" />
         </div>
         <div class="field">
-          <label>T (K)</label>
+          <label>T (K, 50–10000)</label>
           <input id="tInput" type="number" value="1273" min="50" max="10000" class="ctrl full mono" />
         </div>
       </div>
       <div class="row2">
         <div class="field">
-          <label>Equil sweeps</label>
+          <label title="Sweeps discarded before averaging starts.">Equil. sweeps (10–5000)</label>
           <input id="eqInput" type="number" value="60" min="10" max="5000" class="ctrl full mono" />
         </div>
         <div class="field">
-          <label>Avg sweeps</label>
+          <label title="Sweeps used for averages. More sweeps = smaller error bars.">Avg. sweeps (10–5000)</label>
           <input id="avInput" type="number" value="120" min="10" max="5000" class="ctrl full mono" />
         </div>
       </div>
@@ -103,7 +102,6 @@
           <button class="tab active" data-tab="order">Order &amp; 3D Supercell</button>
           <button class="tab" data-tab="diffraction">Diffraction S(q)</button>
           <button class="tab" data-tab="curves">Curves (T / REMC)</button>
-          <button class="tab" data-tab="maps">Composition Maps</button>
         </nav>
         <div class="exports">
           <button id="exportCsvBtn" class="btn ghost sm">CSV</button>
@@ -123,10 +121,10 @@
         <!-- ORDER & 3D SUPERCELL -->
         <section id="tab-order" class="panel">
           <div class="kpis">
-            <div class="kpi"><div class="kpi-l">Enthalpy / Energy</div><div id="kpiE" class="kpi-v">—</div><div id="kpiESub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Entropy / B2 Order</div><div id="kpiS" class="kpi-v">—</div><div id="kpiSSub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Strongest 1NN α</div><div id="kpiA" class="kpi-v">—</div><div id="kpiASub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Percolation / τ_int</div><div id="kpiP" class="kpi-v">—</div><div id="kpiPSub" class="kpi-s"></div></div>
+            <div class="kpi"><div class="kpi-l" title="Mean enthalpy of mixing per mole of sites from the averaging sweeps (± standard error).">Enthalpy</div><div id="kpiE" class="kpi-v">—</div><div id="kpiESub" class="kpi-s"></div></div>
+            <div class="kpi"><div class="kpi-l" title="Entropy and Gibbs energy from thermodynamic integration (REMC runs). Other methods show the B2 long-range order parameter instead.">Entropy · B2 order</div><div id="kpiS" class="kpi-v">—</div><div id="kpiSSub" class="kpi-s"></div></div>
+            <div class="kpi"><div class="kpi-l" title="Warren-Cowley short-range order of the pair with the largest |α| on the nearest-neighbour shell. Negative = unlike neighbours preferred (ordering), positive = like neighbours (clustering).">Strongest 1NN α</div><div id="kpiA" class="kpi-v">—</div><div id="kpiASub" class="kpi-s"></div></div>
+            <div class="kpi"><div class="kpi-l" title="Whether the first species forms a spanning cluster, and the integrated autocorrelation time τ (sweeps) of the energy — a measure of how many sweeps are statistically independent.">Percolation · τ (sweeps)</div><div id="kpiP" class="kpi-v">—</div><div id="kpiPSub" class="kpi-s"></div></div>
           </div>
 
           <div class="grid-main">
@@ -153,12 +151,14 @@
 
           <div class="card">
             <div class="card-hdr"><strong>C-Matrix Multipoint Occupation-Probability SRO</strong><span class="muted mono">Goff et al. 2021 · C · v_full</span></div>
+            <details><summary class="muted sm-txt">Show table</summary>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Orbit</th><th class="r">p (MC avg)</th><th class="r">p_rand</th><th class="r">α = 1 − p/p_rand</th></tr></thead>
                 <tbody id="mpBody"></tbody>
               </table>
             </div>
+            </details>
           </div>
         </section>
 
@@ -177,7 +177,7 @@
               <div id="sqCaption" class="muted sm-txt"></div>
             </div>
             <div class="card">
-              <div class="card-hdr"><strong>Powder Debye I(q) vs. Laue Background</strong><span class="muted mono">1NN</span></div>
+              <div class="card-hdr"><strong>Powder pattern I(q)</strong><span class="muted mono">1NN</span></div>
               <canvas id="powderCanvas" class="cv-pow"></canvas>
               <div id="shReadout" class="mono sm-txt kv-list"></div>
             </div>
@@ -207,35 +207,11 @@
           </div>
         </section>
 
-        <!-- COMPOSITION MAPS -->
-        <section id="tab-maps" class="panel hidden">
-          <div class="card">
-            <div class="card-hdr">
-              <strong>Live Composition-Space Contour Map</strong>
-              <div class="map-ctrls">
-                <select id="mapProp" class="ctrl sm">
-                  <option value="ENTHALPY">H_mix (J/mol)</option>
-                  <option value="GIBBS_ENERGY">G_mix (J/mol)</option>
-                  <option value="ENTROPY">S_mix (J/mol·K)</option>
-                </select>
-                <input id="mapT" type="number" value="1273" class="ctrl sm mono" style="width:76px" />
-                <button id="runMapBtn" class="btn primary sm">Compute Map</button>
-              </div>
-            </div>
-            <div id="mapProgWrap" class="hidden">
-              <div class="prog"><div id="mapBar" class="prog-bar"></div></div>
-              <div id="mapStatus" class="muted sm-txt"></div>
-            </div>
-            <div id="mapWrap" class="grid-half">
-              <div><div id="mapTitle1" class="muted sm-txt center"></div><canvas id="mapCanvas1" class="cv-map"></canvas></div>
-              <div><div id="mapTitle2" class="muted sm-txt center"></div><canvas id="mapCanvas2" class="cv-map"></canvas></div>
-            </div>
-          </div>
-        </section>
       </div>
     </main>
   </div>
 
+  <div id="toast" class="toast hidden"></div>
   <div id="dropOverlay" class="drop-overlay hidden">Drop JSON, .xyz, CEC hamiltonian.json, or *_V_ijs.txt</div>
   <script type="module" src="/app.js"></script>
 </body>
