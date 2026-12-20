@@ -205,7 +205,7 @@ public final class ExpMcsWebServer {
             int L = intVal(req, "L", 4);
             int nEquil = intVal(req, "nEquil", 60);
             int nAvg = intVal(req, "nAvg", 120);
-            long seed = req.has("seed") ? req.get("seed").asLong() : 42L;
+            long seed = readSeed(req, 42L);
             double T = dblVal(req, "T", 1273.0);
             double kappa = dblVal(req, "kappa", 0.0);
             validateRun(L, T, nEquil, nAvg);
@@ -373,7 +373,7 @@ public final class ExpMcsWebServer {
             double T = dblVal(req, "T", 800.0);
             int nEquil = intVal(req, "nEquil", 600);
             int nAvg = intVal(req, "nAvg", 400);
-            long seed = req.has("seed") ? req.get("seed").asLong() : 2025L;
+            long seed = readSeed(req, 2025L);
             double scale = dblVal(req, "unitScale", PairInteractionModel.RYDBERG_TO_J_PER_MOL);
             List<String> elements = readStringList(req, "elements", List.of("Al", "Ti", "V", "Nb"));
             double[] comp = readDoubleArray(req, "composition", equiatomic(K));
@@ -540,6 +540,15 @@ public final class ExpMcsWebServer {
             sum += v;
         }
         if (Math.abs(sum - 1.0) > 1e-6) throw new IllegalArgumentException("Mole fractions must sum to 1 (got " + sum + ").");
+    }
+
+    /** Seed must be a whole, non-negative number (a fractional or negative seed would be silently altered). */
+    static long readSeed(JsonNode req, long dflt) {
+        if (!req.has("seed") || req.get("seed").isNull()) return dflt;
+        JsonNode n = req.get("seed");
+        if (!n.isIntegralNumber() || n.asLong() < 0)
+            throw new IllegalArgumentException("Seed must be a whole number of at least 0 (got " + n.asText() + ").");
+        return n.asLong();
     }
 
     static void validateTemperatures(double[] t) {

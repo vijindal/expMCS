@@ -129,6 +129,9 @@ function checkInputs() {
     if ($(id).value === '' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v)))
       return fail(`${name} must be a whole number between ${lo} and ${hi}.`, $(id));
   }
+  const seedTxt = $('seedInput').value.trim(), seedV = Number(seedTxt);
+  if (seedTxt === '' || !Number.isInteger(seedV) || seedV < 0 || seedV > Number.MAX_SAFE_INTEGER)
+    return fail('Seed must be a whole number of at least 0.', $('seedInput'));
   const ts = parseTemps();
   if (!ts.length || ts.some(t => !Number.isFinite(t) || t < 50 || t > 10000)) return fail('Temperatures must be numbers between 50 and 10000 K.', $('tInput'));
   if (new Set(ts).size !== ts.length) return fail('Temperatures must be distinct.', $('tInput'));
@@ -152,7 +155,7 @@ async function run() {
   const mode = $('modeSelect').value, ts = parseTemps();
   const body = {
     systemId: $('systemSelect').value, mode, composition: compValues().map(v => Math.max(0, v)),
-    T: ts[0], L: Number($('lInput').value), seed: Number($('seedInput').value) || 0,
+    T: ts[0], L: Number($('lInput').value), seed: Number($('seedInput').value),
     nEquil: Number($('eqInput').value), nAvg: Number($('avInput').value),
   };
   if (mode.startsWith('remc')) body.temperatures = ts;

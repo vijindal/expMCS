@@ -72,6 +72,11 @@ try {
   await val('tInput', '800, 800'); await click('runBtn'); await sleep(250);
   check('duplicate temperatures are rejected', /distinct/.test(await txt('errorBanner')));
   await val('tInput', '1000');
+  for (const bad of ['', '-5', '4.5']) {
+    await val('seedInput', bad); await click('runBtn'); await sleep(250);
+    check(`seed "${bad}" is rejected`, /Seed must be/.test(await txt('errorBanner')) && (await ev(`document.getElementById('seedInput').classList.contains('bad')`)));
+  }
+  await val('seedInput', '42');
   await val('modeSelect', 'cmc'); await val('lInput', '99'); await click('runBtn'); await sleep(250);
   check('L out of range is rejected', /L must be a whole number between/.test(await txt('errorBanner')));
   await val('lInput', '4');

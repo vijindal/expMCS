@@ -42,6 +42,16 @@ class ConvergenceChecksTest {
     }
 
     @Test
+    void seedMustBeWholeAndNonNegative() throws Exception {
+        var m = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertEquals(42L, ExpMcsWebServer.readSeed(m.readTree("{}"), 42L));
+        assertEquals(7L, ExpMcsWebServer.readSeed(m.readTree("{\"seed\":7}"), 42L));
+        assertEquals(0L, ExpMcsWebServer.readSeed(m.readTree("{\"seed\":0}"), 42L));
+        for (String bad : new String[]{"{\"seed\":4.5}", "{\"seed\":-3}", "{\"seed\":\"abc\"}"})
+            assertThrows(IllegalArgumentException.class, () -> ExpMcsWebServer.readSeed(m.readTree(bad), 42L), bad);
+    }
+
+    @Test
     void duplicateTemperaturesAreRejected() {
         var e = assertThrows(IllegalArgumentException.class,
                 () -> ExpMcsWebServer.validateTemperatures(new double[]{800, 1000, 800}));
