@@ -133,6 +133,21 @@ try {
   for (const e of ['trace', 'series', 'json', 'xyz', 'png']) { await click('exportBtn'); await ev(`document.querySelector('[data-exp=${e}]').click()`); await sleep(150); }
   check('exports raise no error', await hidden('errorBanner'));
 
+  // ---- inputs survive a reload ----
+  await ev(`(()=>{const set=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};
+    set('modeSelect','cmc'); set('tInput','777'); set('lInput','5'); set('seedInput','9'); set('eqInput','33'); set('avInput','44');
+    const c=document.querySelector('#compGrid input'); c.value='0.3'; c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await send('Page.reload'); await sleep(500);
+  await waitFor(`document.readyState==='complete' && document.getElementById('lInput').value==='5'`, 10000, 'inputs restored after reload');
+  const restored = await ev(`JSON.stringify({sys:document.getElementById('systemSelect').value, mode:document.getElementById('modeSelect').value,
+    t:document.getElementById('tInput').value, L:document.getElementById('lInput').value, seed:document.getElementById('seedInput').value,
+    eq:document.getElementById('eqInput').value, av:document.getElementById('avInput').value,
+    x0:document.querySelector('#compGrid input').value, xl:document.querySelector('#compGrid input:disabled').value})`);
+  const r = JSON.parse(restored);
+  check('inputs restored after reload', r.sys.startsWith('Nb-Ti_') && r.mode === 'cmc' && r.t === '777' && r.L === '5' && r.seed === '9'
+    && r.eq === '33' && r.av === '44' && r.x0 === '0.3' && r.xl === '0.7', restored);
+  check('site count follows restored L', /250 sites/.test(await txt('siteInfo')));
+
   check('no JS/console errors', errors.length === 0, errors.join(' | '));
 } catch (e) { console.log('ERROR ' + e.message); failed++; if (errors.length) console.log(errors.join('\n')); }
 finally { try { ws?.close(); } catch {} proc.kill(); }

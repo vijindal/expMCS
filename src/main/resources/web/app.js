@@ -402,6 +402,31 @@ async function doExport(kind) {
 }
 
 // ------------------------------------------------------------------ wiring
+// ------------------------------------------------------------------ inputs persistence
+const INPUTS_KEY = 'expmcs-inputs';
+function saveInputs() {
+  try {
+    const remc = $('modeSelect').value.startsWith('remc');
+    localStorage.setItem(INPUTS_KEY, JSON.stringify({
+      system: $('systemSelect').value, mode: $('modeSelect').value,
+      comp: [...$('compGrid').querySelectorAll('input:not(:disabled)')].map(i => i.value),
+      t: { remc_exact: remc ? $('tInput').value : tVals.remc_exact, cmc: remc ? tVals.cmc : $('tInput').value },
+      L: $('lInput').value, seed: $('seedInput').value, eq: $('eqInput').value, av: $('avInput').value }));
+  } catch { /* storage unavailable: skip */ }
+}
+function restoreInputs() {
+  let p; try { p = JSON.parse(localStorage.getItem(INPUTS_KEY)); } catch { p = null; }
+  if (!p || typeof p !== 'object') return;
+  if (systems.some(s => s.id === p.system)) { $('systemSelect').value = p.system; buildComposition(); }
+  const ins = [...$('compGrid').querySelectorAll('input:not(:disabled)')];
+  if (Array.isArray(p.comp) && p.comp.length === ins.length) { ins.forEach((el, i) => { el.value = String(p.comp[i]); }); syncLastComp(); }
+  if (p.mode === 'remc_exact' || p.mode === 'cmc') $('modeSelect').value = p.mode;
+  if (p.t && typeof p.t.remc_exact === 'string') tVals.remc_exact = p.t.remc_exact;
+  if (p.t && typeof p.t.cmc === 'string') tVals.cmc = p.t.cmc;
+  for (const [id, k] of [['lInput', 'L'], ['seedInput', 'seed'], ['eqInput', 'eq'], ['avInput', 'av']])
+    if (typeof p[k] === 'string') $(id).value = p[k];
+}
+
 async function init() {
   loadView();
   try {
@@ -410,15 +435,17 @@ async function init() {
     $('systemSelect').innerHTML = systems.map(s => `<option value="${s.id}">${s.elements} · ${s.structure}</option>`).join('');
     const def = systems.find(s => s.id.startsWith('Nb-Ti-V-Zr_')); if (def) $('systemSelect').value = def.id;
   } catch (e) { setBanner('errorBanner', 'Failed to load systems: ' + e.message); }
-  buildComposition(); applyMode(); updateSiteInfo(); wire(); refreshAll(); animate();
+  buildComposition(); restoreInputs(); applyMode(); updateSiteInfo(); wire(); refreshAll(); animate();
 }
 
 function wire() {
   $('systemSelect').onchange = () => { buildComposition(); clearErrors(); };
   document.querySelector('.side').addEventListener('input', clearErrors);
   document.querySelector('.side').addEventListener('change', clearErrors);
+  document.querySelector('.side').addEventListener('input', saveInputs);
+  document.querySelector('.side').addEventListener('change', saveInputs);
   $('modeSelect').onchange = () => { tVals[tVals._cur || 'remc_exact'] = $('tInput').value; applyMode(); tVals._cur = $('modeSelect').value; };
-  tVals._cur = 'remc_exact';
+  tVals._cur = $('modeSelect').value;
   $('tInput').addEventListener('input', () => { tVals[$('modeSelect').value.startsWith('remc') ? 'remc_exact' : 'cmc'] = $('tInput').value; });
   $('lInput').addEventListener('input', updateSiteInfo);
   $('runBtn').onclick = run;
