@@ -163,7 +163,6 @@ tr:last-child td { border-bottom: 0; }
   background: var(--fg); color: var(--bg); font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
 }
 details > summary { cursor: pointer; margin-bottom: 6px; }
-label[title], .kpi-l[title], .seg-btn[title] { cursor: help; }
 .btn:focus-visible, .tab:focus-visible, .seg-btn:focus-visible, .ctrl:focus-visible, .sp-pill:focus-visible {
   outline: 2px solid var(--primary); outline-offset: 1px;
 }

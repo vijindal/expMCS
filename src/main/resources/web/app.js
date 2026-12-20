@@ -552,7 +552,7 @@ function drawDiffraction() {
   let rows = '';
   for (let i = 0; i < els.length; i++)
     for (let j = i + 1; j < els.length; j++)
-      rows += `<div class="kv-row"><span class="muted" title="Partial structure factor at the B2 superlattice point">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
+      rows += `<div class="kv-row"><span class="muted">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
   $('shReadout').innerHTML = rows;
 }
 
@@ -628,7 +628,6 @@ function download(name, content, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type }));
   a.download = name; a.click();
-  toast(`Saved ${name}`);
 }
 
 function activeTab() { return document.querySelector('.tab.active').dataset.tab; }
@@ -671,7 +670,6 @@ function exportPng() {
     a.href = cv.toDataURL('image/png');
     a.download = `expmcs_${activeTab()}_${cv.id.replace('Canvas', '')}_${ts()}.png`; a.click();
   });
-  toast(`Saved ${cvs.length} image${cvs.length > 1 ? 's' : ''}`);
 }
 
 function animate() {

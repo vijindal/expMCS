@@ -81,7 +81,7 @@ try {
     check(`tab ${tab} renders`, await ev(`!document.getElementById('tab-${tab}').classList.contains('hidden')`));
   }
   await ev(`document.getElementById('exportCsvBtn').click()`); await sleep(200);
-  check('CSV export gives feedback', /Saved|Nothing|No /.test(await ev(`document.getElementById('toast').textContent`)), await ev(`document.getElementById('toast').textContent`));
+  check('CSV export on a populated tab raises no warning', !/Nothing|No /.test(await ev(`document.getElementById('toast').textContent`)));
   const wasDark = await ev(`document.body.classList.contains('dark')`);
   await ev(`document.getElementById('themeBtn').click()`); await sleep(200);
   check('theme toggles and persists', (await ev(`localStorage.getItem('expmcs-theme')`)) === (wasDark ? 'light' : 'dark')
