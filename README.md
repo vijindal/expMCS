@@ -66,7 +66,7 @@ Linear-in-`T` Hamiltonians (`a + b*T`) include non-configurational (vibrational/
 Requires **Java 25** (configured in `build.gradle` toolchain; Gradle wrapper included).
 
 ```bash
-./gradlew runGui        # Launch 4-tab simulation UI (MCS, Semi-Grand, Ternary, Quat. Square)
+./gradlew runWeb        # Launch the local web viewer (alias: runGui)
 ./gradlew runCli        # Run CLI (type1a | type2 | all | calc_min | view | api)
 ./gradlew test          # Run full JUnit 5 verification suite
 

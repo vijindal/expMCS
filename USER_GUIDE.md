@@ -97,56 +97,17 @@ have interaction data included. For anything else you supply ECIs yourself.
 
 ---
 
-## Using the GUI
+## Using the web viewer
 
 ```bash
-./gradlew runGui
+./gradlew runWeb        # or: ./gradlew runGui
 ```
 
-The activity bar on the left has five panels:
-
-| Icon | Panel | Use |
-|---|---|---|
-| **1a** | Data Prep | Run cluster identification for a structure |
-| **1b** | Hamilt. | Create, view, and edit ECI tables |
-| **TH** | Thermo | Run calculations — the main panel |
-| **TP** | Ternary | Ternary isothermal-section composition scans and plots |
-| **QS** | Quat. Sq. | Quaternary square-plot composition scans (Fig. 20 reproduction) |
-
-### Running a calculation
-
-1. In the **Thermo** panel, set **Elements**, **Structure**, **Model**, and
-   **Engine**. The fields are editable comboboxes — type a value that isn't in
-   the dropdown if you need to.
-2. Pick a **Property** (Gibbs Energy, Enthalpy, Entropy for CVM).
-3. Fill in the parameter form. It rebuilds itself when you change the property
-   or the element list, so composition rows always match your system.
-4. Click **Run Calculation**.
-
-There is no separate "build session" step — the session is constructed on demand
-and reused for subsequent runs on the same system.
-
-Each range row takes **Start**, **End**, and **Step**. Leave Start = End for a
-single point. To scan, set them apart — but **only one axis may vary per run**
-(either temperature or one element, not both).
-
-Results appear in the output panel on the right, with a log below.
-
-### Running a quaternary square-plot scan
-
-1. In the **Quat. Sq.** panel, set **Elements** (exactly 4, e.g.
-   `Nb-Ti-V-Zr`), **Structure**, and **Model**.
-2. Set **Temperature** and pick a **Quantity** (Gibbs Energy, Enthalpy,
-   Entropy, or SRO — SRO reveals a **Pair** dropdown).
-3. Optionally adjust **Grid resolution (n)** (default 50).
-4. Click **Compute & Plot**.
-
-The panel always computes and shows **two** plots side by side — one for
-each of the two square parametrizations needed to cover all six binary
-edges of the quaternary composition tetrahedron. There is no manual variant
-picker; this is deliberate.
-
----
+Opens a local page (default `http://localhost:8765`, loopback only; `--args="--port 9000 --no-open"` to change).
+Click **Quick Run** to run a Monte Carlo simulation (REMC, CMC, SGMC or VC-SGC), or drag and
+drop CLI JSON output, an `.xyz` snapshot, a CEC `hamiltonian.json`, or a BraWl `*_V_ijs.txt`
+file onto the page. Tabs: Order & 3D Supercell, Diffraction S(q), Curves (T / REMC), Composition Maps.
+CSV, XYZ and PNG exports are in the tab bar.
 
 ## Using the command line
 

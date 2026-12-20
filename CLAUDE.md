@@ -18,8 +18,8 @@ Three types of work:
 ## Build and run
 
 ```bash
-# GUI
-./gradlew runGui
+# Web viewer (Swing GUI was removed)
+./gradlew runWeb
 
 # CLI — full pipeline with defaults
 ./gradlew run --args="all Nb-Ti BCC_A2 T"
@@ -34,7 +34,7 @@ Three types of work:
 ./gradlew compileJava
 ```
 
-All Gradle tasks: `run` (CLI), `runGui`, `runGuiDebug`, `runCli`, `runDebugCli`,
+All Gradle tasks: `run` (CLI), `runWeb` (alias `runGui`), `runCli`, `runDebugCli`,
 `runScratch` (`-PscratchClass=...`), `build`, `installDist` (builds the launcher the
 JSON API is invoked through).
 
@@ -614,10 +614,6 @@ request only attempts that pair's own `SQUARE_EDGE_BINARY` points, mirroring
 | `calculation/workflow/QuaternarySquareScan.java` | In-process quaternary (X,Y)-square composition sweep; region taxonomy INTERIOR/SQUARE_EDGE_BINARY/CORNER (no EDGE — see the square-plot section above) |
 | `calculation/workflow/SubsystemExtractor.java` | Extracts a sub-Hamiltonian for any N-of-M element subset; the shared engine behind `BinarySubsystemExtractor` |
 | `calculation/workflow/SquarePlotRenderer.java` | Shells out to `scripts/square_section.py` (plain matplotlib) to render a square-plot grid result to PNG |
-| `ui/gui/DynamicCalculationPanel.java` | GUI calculation entry point |
-| `ui/gui/TernaryPlotPanel.java` | GUI ternary isothermal-section panel (explorer column controls) |
-| `ui/gui/QuaternarySquarePlotPanel.java` | GUI quaternary square-plot panel; always computes/shows both A-B-C-D and A-B-D-C plots side by side |
-| `ui/gui/WorkbenchContext.java` | GUI session state, listeners |
 | `CEWorkbenchContext.java` | App wiring — how layers connect |
 
 ---
@@ -708,7 +704,7 @@ against the paper, not just internal self-consistency. Expect
 
 For changes to `QuaternarySquareScan`/`SquarePlotRenderer` or the
 quaternary-square frontends (`ui/cli/QuaternarySquareCommand.java`,
-`ui/gui/QuaternarySquarePlotPanel.java`), also run:
+the web viewer), also run:
 
 ```bash
 ./gradlew runScratch -PscratchClass=org.ce.scratch.QuaternarySquareScanSmokeTest
