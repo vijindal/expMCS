@@ -6,7 +6,7 @@ Agent context file. Read this before touching any code.
 
 ## What this project is
 
-A Java/Swing desktop application for **Cluster Expansion (CE) thermodynamic calculations** on alloy systems. It identifies cluster basis functions, manages effective cluster interaction (ECI) Hamiltonians, and computes free energy (G/H/S) using either the Cluster Variation Method (CVM) or Monte Carlo (MCS).
+A Java application (CLI, JSON API, and a local web UI) for **Cluster Expansion (CE) thermodynamic calculations** on alloy systems. It identifies cluster basis functions, manages effective cluster interaction (ECI) Hamiltonians, and computes free energy (G/H/S) using either the Cluster Variation Method (CVM) or Monte Carlo (MCS).
 
 Three types of work:
 - **Type-1a** — Cluster identification (4 stages: geometry → CF basis → C-matrix → CVCF transform)
@@ -18,7 +18,7 @@ Three types of work:
 ## Build and run
 
 ```bash
-# Web viewer (Swing GUI was removed)
+# App window (local web UI)
 ./gradlew runGui
 
 # CLI — full pipeline with defaults
@@ -44,8 +44,8 @@ JSON API is invoked through).
 
 ```
 org.ce
-├─ CEWorkbench.java          GUI main()
-├─ CEWorkbenchContext.java   App-level wiring; shared by GUI and CLI
+├─ ExpMcs.java               Desktop launcher: starts the web server, opens an app window
+├─ ExpMcsContext.java        App-level wiring; shared by web UI and CLI
 │
 ├─ model/                    Physics evaluators, optimizers, persistent state, disk I/O
 │   ├─ ModelSession.java     Immutable session (see below — most important class)
@@ -87,7 +87,8 @@ org.ce
 │
 └─ ui/
     ├─ cli/   Main.java, ApiCommand.java (JSON API)
-    └─ gui/   MainWindow, DynamicCalculationPanel, WorkbenchContext, …
+    ├─ web/   ExpMcsWebServer (HTTP + SSE jobs); UI in src/main/resources/web/
+    └─ mcp/   MCP server
 ```
 
 **Dependency rule:** `ui` → `calculation` → `model`. Never reverse. `model` has no upward deps.
@@ -117,8 +118,8 @@ audit.
 
 **`calculation/`** — **Public API, discovery, and dispatch.**
 1. **API**: `CalculationService.calculate`/`calculateScan` is the single named entry
-   point (see below). CLI, GUI, and external JVM callers all bottom out here.
-2. **Discovery**: `CalculationDescriptor.Registry` tells the GUI what can be
+   point (see below). CLI, web UI, and external JVM callers all bottom out here.
+2. **Discovery**: `CalculationDescriptor.Registry` tells the UI what can be
    calculated and which parameters a form needs.
 3. **Statistics**: post-processing that must not live in the model layer
    (`MCSStatisticsProcessor` — τ_int, block averaging, jackknife Cv). Note this
@@ -130,7 +131,7 @@ audit.
 
 ## The calculation API contract
 
-One entry point, used identically by CLI, GUI, and external callers — modelled on
+One entry point, used identically by CLI, web UI, and external callers — modelled on
 pycalphad's `equilibrium(dbf, comps, phases, conditions)`:
 
 ```java
@@ -146,7 +147,7 @@ List<ThermodynamicResult> pts = service.calculateScan(session, scan, property, s
   axis may vary per scan (enforced in the constructor).
 - **MCS algorithm parameters** (`L`, `nEquil`, `nAvg`) go in `McsParams`, not in
   `Conditions` — they are not physical conditions.
-- `execute(modelSpecs, jobSpecs, …)` still exists for the GUI's metadata-driven
+- `execute(modelSpecs, jobSpecs, …)` still exists for metadata-driven
   form, but delegates to `calculateScan`, so there is one code path underneath.
 - **External (non-JVM) callers** use the `api` subcommand: JSON on stdin/stdout.
   See README for the schema.
@@ -252,21 +253,24 @@ Symmetry files: `inputs/sym/<structure>-SG.txt` → e.g. `sym/BCC_A2-SG.txt`
 
 ---
 
-## GUI session lifecycle
+## Web UI job lifecycle
 
-1. `DynamicCalculationPanel` starts with defaults pre-filled (`Nb-Ti / BCC_A2 / T`).
-2. `DocumentListener` on each identity field calls `context.setSystem(...)` on every
-   keystroke → `WorkbenchContext` updated. A change to the elements combo also
-   rebuilds the parameter form, so composition spinners can't go stale.
-3. **Run Calculation** → `startExecution()` on a `SwingWorker`. There is no separate
-   "Rebuild Session" step: `service.execute(...)` calls `getOrBuildSession()`
-   internally, so the session is built (or reused from cache) on demand.
-4. On completion, `done()` publishes the session via `context.setActiveSession(...)`
-   and the result to the output panel.
+The UI is plain HTML/JS in `src/main/resources/web/`, served by `ExpMcsWebServer`
+(JDK `HttpServer`, loopback only, same JVM as the backend).
 
-**Thread rule:** session building and calculation are blocking and slow (disk I/O,
-cluster identification, minimization). Always run on a `SwingWorker`, never on the
-EDT. Only touch Swing state in `done()` or via `publish`/`process`.
+1. `POST /api/job/start?kind=cvcf` starts a job on a virtual thread and returns an id.
+   The request is validated first (L, T, sweeps, composition, temperature list).
+2. `GET /api/job/events?id=` is a server-sent-event stream: `progress`, `trace_init`,
+   `trace` (live energy), then `result`, `error` or `cancelled`. **A disconnected stream
+   cancels the job.** `POST /api/job/cancel?id=` cancels explicitly.
+3. The job calls the same `ThermodynamicWorkflow` / MCS engines as the CLI. There is no
+   separate "build session" step: sessions are built or reused on demand.
+4. UI jobs return a *lite* result (series + trace). Heavy blocks (order, structure,
+   diffraction) are computed lazily from the stored final configurations via
+   `GET /api/result/block?id=&rep=&block=`. The last 4 results are kept server-side.
+
+**Thread rule:** session building and calculation are blocking and slow. Never run them on
+an HTTP handler thread; run them inside a `Job`.
 
 ---
 
@@ -285,7 +289,7 @@ EDT. Only touch Swing state in `done()` or via `publish`/`process`.
 
 ## Progress streaming pattern
 
-All long-running operations accept `Consumer<String> progressSink` (text lines → `OutputPanel` log) and `Consumer<ProgressEvent> eventSink` (structured events → `ResultChartPanel` chart). Both may be null — always null-check before calling. Use the `emit(sink, msg)` helper pattern already present in each class.
+All long-running operations accept `Consumer<String> progressSink` (text lines → progress messages) and `Consumer<ProgressEvent> eventSink` (structured events → live traces). Both may be null — always null-check before calling. Use the `emit(sink, msg)` helper pattern already present in each class.
 
 ```java
 // correct
@@ -317,12 +321,7 @@ private static void emit(Consumer<String> sink, String msg) {
 - Do not route a caller-supplied-ECI session through
   `CalculationService.getOrBuildSession` — its cache key would collide with the
   stored-Hamiltonian session for the same system.
-- Do not use `JScrollPane` as the top-level wrapper for `GridBagLayout` forms in
-  Nimbus dark theme — the viewport background renders incorrectly. Use
-  `add(buildForm(), BorderLayout.NORTH)` instead.
-- Do not call `SwingWorker.get()` on the EDT outside of `done()`.
-- Do not bypass `context.setSystem()` when changing system identity in a GUI panel —
-  it is the only way to propagate changes and invalidate the session.
+- Do not run calculations on an HTTP handler thread — start a `Job` and stream its events.
 
 ---
 
@@ -351,7 +350,7 @@ Java remains the sole source of truth for the physics: `TernaryPlotRenderer`
 writes the already-computed grid to a temp JSON file and shells out to the
 script's `--from-json` mode, which only turns numbers into pixels — it never
 recomputes anything. This split (Java computes / Python renders) is shared
-by both the GUI (`TernaryPlotPanel` → `OutputPanel`'s ternary card) and the
+by the
 JSON API (`TernaryGridCommand`'s `"render":true`), so there is one rendering
 code path, not two.
 
@@ -479,10 +478,10 @@ since a 2-D triangle *is* the full ternary composition space.
 
 `QuaternarySquareScan.Variant` (`STANDARD` / `V_ZR_SWAPPED`) exists at the
 scan level — it swaps which formula expression feeds slots 2 and 3, so a
-second square reaches edges the first cannot. But all three frontends
-(`QuaternarySquareCommand`, `QuaternarySquarePlotPanel`) made a deliberate
+second square reaches edges the first cannot. But the frontend
+(`QuaternarySquareCommand`) made a deliberate
 simplification on top of that: rather than expose a `variant`/`slotOrder`
-picker, each always computes and returns **exactly two** results for the
+picker, it always computes and returns **exactly two** results for the
 caller's elements A-B-C-D — `A-B-C-D` and `A-B-D-C` (last two swapped) —
 both with `Variant.STANDARD`, varying `slotOrder` instead of `Variant` to
 get the second parametrization. Together these two square parametrizations
@@ -614,7 +613,7 @@ request only attempts that pair's own `SQUARE_EDGE_BINARY` points, mirroring
 | `calculation/workflow/QuaternarySquareScan.java` | In-process quaternary (X,Y)-square composition sweep; region taxonomy INTERIOR/SQUARE_EDGE_BINARY/CORNER (no EDGE — see the square-plot section above) |
 | `calculation/workflow/SubsystemExtractor.java` | Extracts a sub-Hamiltonian for any N-of-M element subset; the shared engine behind `BinarySubsystemExtractor` |
 | `calculation/workflow/SquarePlotRenderer.java` | Shells out to `scripts/square_section.py` (plain matplotlib) to render a square-plot grid result to PNG |
-| `CEWorkbenchContext.java` | App wiring — how layers connect |
+| `ExpMcsContext.java` | App wiring — how layers connect |
 
 ---
 
@@ -703,13 +702,11 @@ against the paper, not just internal self-consistency. Expect
 `RESULT: PASS   (0 failures)`.
 
 For changes to `QuaternarySquareScan`/`SquarePlotRenderer` or the
-quaternary-square frontends (`ui/cli/QuaternarySquareCommand.java`,
-the web viewer), also run:
+quaternary-square frontend (`ui/cli/QuaternarySquareCommand.java`), also run:
 
 ```bash
 ./gradlew runScratch -PscratchClass=org.ce.scratch.QuaternarySquareScanSmokeTest
 ./gradlew runScratch -PscratchClass=org.ce.scratch.SquarePlotRenderSmokeTest
-./gradlew runScratch -PscratchClass=org.ce.scratch.QuaternarySquarePlotPanelSmokeTest
 ```
 
 `QuaternarySquareScanSmokeTest` runs both `Variant`s at a coarse grid,
@@ -720,12 +717,7 @@ call at the same composition. `SquarePlotRenderSmokeTest` runs the real
 Java-computes/Python-renders pipeline end to end (both variants, plus an
 entropy plot at n=50) and saves the PNGs under `scripts/` for visual
 inspection — not an assertion gate, `RESULT: PASS` just means it completed.
-`QuaternarySquarePlotPanelSmokeTest` constructs the real Swing objects
-(`QuaternarySquarePlotPanel`, `OutputPanel`, `ExplorerPanel`, `ActivityBar`)
-without showing a window, catching construction-time and array-index wiring
-bugs a purely computational test can't see — this is what caught the
-slot-default bug described in CHANGELOG.md's 2026-08-20 entry. Expect
-`RESULT: PASS   (0 failures)` from all three.
+Expect `RESULT: PASS   (0 failures)` from both.
 
 For web-UI changes (`src/main/resources/web/**`, `ui/web/**`), start `./gradlew runWeb --args="--no-open --port 8765"` and run:
 

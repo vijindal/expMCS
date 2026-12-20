@@ -95,24 +95,29 @@ public class MCSStatisticsProcessor {
         }
 
         // 4. Jackknife estimate of Cv and its error
-        //    Cv_full = Var(Hmix)/(N·R·T²)  computed from block means
+        //    Cv = Var(H)/(N·R·T²), where Var is the variance of the RAW per-sample total
+        //    energy (the fluctuation-dissipation formula). The variance of block means
+        //    would be smaller by ~blockSize/(2τ) and must not be used here.
+        //    Jackknife: leave out one whole block of raw samples at a time, so the
+        //    autocorrelation inside a block stays intact.
+        int used = nBlocks * blockSizeUsed;
+        double sumAll = 0, sumAll2 = 0;
+        double[] bSum = new double[nBlocks], bSum2 = new double[nBlocks];
+        for (int i = 0; i < used; i++) {
+            double h = seriesHmix[i];
+            sumAll += h; sumAll2 += h * h;
+            bSum[i / blockSizeUsed] += h; bSum2[i / blockSizeUsed] += h * h;
+        }
         double[] cvJK = new double[nBlocks];
         for (int j = 0; j < nBlocks; j++) {
-            // leave-one-out: mean and variance of Hmix excluding block j
-            double sumH = 0, sumH2 = 0;
-            for (int k = 0; k < nBlocks; k++) {
-                if (k == j) continue;
-                sumH  += blockHmix[k];
-                sumH2 += blockHmix[k] * blockHmix[k];
-            }
-            int m = nBlocks - 1;
-            double mH  = sumH / m;
-            double varH = (sumH2 - m * mH * mH) / (m - 1);   // unbiased sample variance
+            int m = used - blockSizeUsed;
+            double mH   = (sumAll - bSum[j]) / m;
+            double varH = ((sumAll2 - bSum2[j]) - m * mH * mH) / (m - 1);
             cvJK[j] = varH / (N * R * T * T);
         }
-        // Full Cv using all blocks
         {
-            double varH = sampleVariance(blockHmix);
+            double mH   = sumAll / used;
+            double varH = (sumAll2 - used * mH * mH) / (used - 1);
             cvJackknife = varH / (N * R * T * T);
         }
         // Jackknife SEM: σ² = ((n-1)/n) · Σ(Cv_j - Cv_mean)²
