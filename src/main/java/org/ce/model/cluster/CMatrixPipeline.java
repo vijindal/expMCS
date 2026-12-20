@@ -52,6 +52,11 @@ public final class CMatrixPipeline {
          * wcv[t][j] = weight array; wcv[t][j][v] = count of configs producing CV row v
          */
         public final List<List<int[]>> wcv;
+        /**
+         * cvConfigs[t][j][v] = representative species occupation tuple (0..K-1) for CV row v;
+         * may be null if constructed without config metadata.
+         */
+        public final List<List<int[][]>> cvConfigs;
 
         // --- Structural metadata for Stage 4 reuse ---
         /** siteList = unique coordinates of all maximal clusters */
@@ -111,7 +116,8 @@ public final class CMatrixPipeline {
                 }
                 newCmat.add(newTypeBlock);
             }
-            return new CMatrixData(newCmat, lcv, wcv, siteList, pRules, substituteRules, cfBasisIndices, cfBasisSites);
+            return new CMatrixData(newCmat, lcv, wcv, siteList, pRules, substituteRules,
+                    cfBasisIndices, cfBasisSites, cvConfigs);
         }
 
         /**
@@ -160,6 +166,19 @@ public final class CMatrixPipeline {
                 SubstituteRules substituteRules,
                 int[][] cfBasisIndices,
                 Position[][] cfBasisSites) {
+            this(cmat, lcv, wcv, siteList, pRules, substituteRules, cfBasisIndices, cfBasisSites, null);
+        }
+
+        CMatrixData(
+                List<List<double[][]>> cmat,
+                int[][] lcv,
+                List<List<int[]>> wcv,
+                List<Position> siteList,
+                ClusterMath.PRules pRules,
+                SubstituteRules substituteRules,
+                int[][] cfBasisIndices,
+                Position[][] cfBasisSites,
+                List<List<int[][]>> cvConfigs) {
             this.cmat = cmat;
             this.lcv = lcv;
             this.wcv = wcv;
@@ -168,6 +187,7 @@ public final class CMatrixPipeline {
             this.substituteRules = substituteRules;
             this.cfBasisIndices = cfBasisIndices;
             this.cfBasisSites = cfBasisSites;
+            this.cvConfigs = cvConfigs;
         }
     }
 
@@ -260,7 +280,7 @@ public final class CMatrixPipeline {
 
         CMatrixData finalResult = new CMatrixData(
                 result.cmat, result.lcv, result.wcv,
-                siteList, pRules, substituteRules, cfBasisIndices, cfBasisSites);
+                siteList, pRules, substituteRules, cfBasisIndices, cfBasisSites, result.cvConfigs);
 
         printResults(finalResult, sink);
         emit(sink, "\n========================================================");
@@ -663,12 +683,14 @@ public final class CMatrixPipeline {
 
         List<List<double[][]>> cmat = new ArrayList<>();
         List<List<int[]>> wcv = new ArrayList<>();
+        List<List<int[][]>> cvConfigs = new ArrayList<>();
         int[][] lcv = new int[ordClusCoordList.size()][];
 
         for (int t = 0; t < ordClusCoordList.size(); t++) {
             List<Cluster> groups = ordClusCoordList.get(t);
             List<double[][]> cmatType = new ArrayList<>();
             List<int[]> wcvType = new ArrayList<>();
+            List<int[][]> cfgType = new ArrayList<>();
             lcv[t] = new int[groups.size()];
 
             for (int j = 0; j < groups.size(); j++) {
@@ -679,28 +701,33 @@ public final class CMatrixPipeline {
                 // Expand all configs and tally
                 Map<RowKey, double[]> seenRows = new LinkedHashMap<>();
                 Map<RowKey, Integer> seenCounts = new LinkedHashMap<>();
+                Map<RowKey, int[]> seenConfigs = new LinkedHashMap<>();
                 for (int[] config : configs) {
                     double[] row = expandConfiguration(
                             siteIndices, config, rMat,
                             substituteRules, cfColumnMap, totalCfs);
                     RowKey key = new RowKey(row);
                     seenRows.putIfAbsent(key, row);
+                    seenConfigs.putIfAbsent(key, config);
                     seenCounts.merge(key, 1, Integer::sum);
                 }
 
-                // Build cmat block and wcv
+                // Build cmat block, wcv, and representative species tuples
                 lcv[t][j] = seenRows.size();
                 double[][] cmatBlock = new double[seenRows.size()][];
                 int[] wcvBlock = new int[seenRows.size()];
+                int[][] cfgBlock = new int[seenRows.size()][];
                 int idx = 0;
                 for (Map.Entry<RowKey, double[]> entry : seenRows.entrySet()) {
                     cmatBlock[idx] = entry.getValue();
                     wcvBlock[idx] = seenCounts.get(entry.getKey());
+                    cfgBlock[idx] = seenConfigs.get(entry.getKey());
                     idx++;
                 }
 
                 cmatType.add(cmatBlock);
                 wcvType.add(wcvBlock);
+                cfgType.add(cfgBlock);
 
                 emit(sink, "  t=" + t + " j=" + j + ": "
                         + siteIndices.size() + " sites, ncv=" + seenRows.size()
@@ -709,9 +736,10 @@ public final class CMatrixPipeline {
 
             cmat.add(cmatType);
             wcv.add(wcvType);
+            cvConfigs.add(cfgType);
         }
 
-        return new CMatrixData(cmat, lcv, wcv, null, null, null, null);
+        return new CMatrixData(cmat, lcv, wcv, null, null, null, null, null, cvConfigs);
     }
 
     // =====================================================================

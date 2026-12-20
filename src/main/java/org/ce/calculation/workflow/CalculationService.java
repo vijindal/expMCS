@@ -83,6 +83,7 @@ public class CalculationService {
                         session, temps, firstX, property,
                         mcsParams.L(), mcsParams.nEquil(), mcsParams.nAvg(), mcsParams.seed(),
                         textSink, eventSink);
+                warnIfTempDependentTi(session, textSink);
                 return ThermodynamicIntegrator.integrateTemperatureScan(remcOut);
             }
         }
@@ -107,9 +108,49 @@ public class CalculationService {
             out.add(step.result());
             prevConfig = step.finalConfig();
             prevX = x;
+            if (eventSink != null) {
+                eventSink.accept(new ProgressEvent.ScanPoint(i + 1, scan.pointCount()));
+            }
         }
         if (constantComposition && out.size() >= 2) {
+            warnIfTempDependentTi(session, textSink);
             return ThermodynamicIntegrator.integrateTemperatureScan(out);
+        }
+        return out;
+    }
+
+    private static void warnIfTempDependentTi(ModelSession session, Consumer<String> textSink) {
+        if (session.cecEntry != null && session.cecEntry.hasTemperatureDependentTerms()) {
+            String msg = "  [WARNING] Thermodynamic Integration is running on a temperature-dependent CEC (b != 0): "
+                    + "integrated G/S uses E(T)=a+b*T rather than pure enthalpy H=a (see van de Walle & Ceder 2002).";
+            if (textSink != null) textSink.accept(msg);
+            java.util.logging.Logger.getLogger(CalculationService.class.getName()).warning(msg.trim());
+        }
+    }
+
+    /** Semi-Grand Canonical MC single point or temperature scan at fixed {@code deltaMu}. */
+    public List<ThermodynamicResult> calculateSemiGrandScan(
+            ModelSession session,
+            ConditionsScan scan,
+            double[] deltaMu,
+            McsParams mcsParams,
+            Consumer<String> textSink,
+            Consumer<ProgressEvent> eventSink) throws Exception {
+        scan.validateAgainst(session.elements());
+        List<ThermodynamicResult> out = new ArrayList<>();
+        LatticeConfig prevConfig = null;
+        for (int i = 0; i < scan.pointCount(); i++) {
+            Conditions c = scan.pointAt(i);
+            double[] x0 = c.resolveComposition(session.elements());
+            ThermodynamicWorkflow.StepOutput step = thermoWorkflow.runSemiGrand(
+                    session, c.temperature(), x0, deltaMu, Property.ENTHALPY,
+                    mcsParams.L(), mcsParams.nEquil(), mcsParams.nAvg(), mcsParams.seed(),
+                    prevConfig, textSink, eventSink);
+            out.add(step.result());
+            prevConfig = step.finalConfig();
+            if (eventSink != null) {
+                eventSink.accept(new ProgressEvent.ScanPoint(i + 1, scan.pointCount()));
+            }
         }
         return out;
     }
@@ -164,10 +205,14 @@ public class CalculationService {
                     return ConditionsScan.fixedAt(c);
                 });
 
+        Long seed = jobSpecs.<Long>get(Parameter.MCS_SEED).orElse(null);
+        boolean remc = Boolean.TRUE.equals(jobSpecs.<Boolean>getOrDefault(Parameter.MCS_REMC));
         McsParams mcsParams = new McsParams(
                 jobSpecs.getOrDefault(Parameter.MCS_L),
                 jobSpecs.getOrDefault(Parameter.MCS_NEQUIL),
-                jobSpecs.getOrDefault(Parameter.MCS_NAVG));
+                jobSpecs.getOrDefault(Parameter.MCS_NAVG),
+                seed,
+                remc);
 
         List<ThermodynamicResult> points =
                 calculateScan(session, scan, jobSpecs.getProperty(), mcsParams, textSink, eventSink);

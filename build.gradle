@@ -49,6 +49,21 @@ application {
     mainClass = 'org.ce.ui.cli.Main'
 }
 
+task runMcp(type: JavaExec) {
+    group = 'application'
+    description = 'Launch the stdio MCP (Model Context Protocol) JSON-RPC 2.0 server for AI agents'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.ce.ui.mcp.ExpMcsMcpServer'
+    standardInput = System.in
+}
+
+task runWeb(type: JavaExec) {
+    group = 'application'
+    description = 'Launch the minimal local web visual viewer (CLI companion)'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.ce.ui.web.ExpMcsWebServer'
+}
+
 task runGui(type: JavaExec) {
     group = 'application'
     description = 'Launch the CE Workbench GUI'

@@ -61,9 +61,12 @@ public class QuaternarySquarePlotPanel extends JPanel {
 
     private static final String SRO_OPTION = "SRO (1NN pair)";
     private final JComboBox<String> quantityCombo =
-            new JComboBox<>(new String[] { "GIBBS_ENERGY", "ENTHALPY", "ENTROPY", SRO_OPTION });
+            new JComboBox<>(new String[] { "ENTHALPY", "HEAT_CAPACITY", "GIBBS_ENERGY", "ENTROPY", SRO_OPTION });
     private final JComboBox<String> pairCombo = new JComboBox<>();
     private final JSpinner resolutionSpinner = new JSpinner(new SpinnerNumberModel(50, 5, 100, 5));
+    private final JSpinner mcsLSpinner = new JSpinner(new SpinnerNumberModel(4, 2, 16, 1));
+    private final JSpinner mcsEquilSpinner = new JSpinner(new SpinnerNumberModel(500, 50, 1000000, 100));
+    private final JSpinner mcsAvgSpinner = new JSpinner(new SpinnerNumberModel(1000, 50, 1000000, 100));
 
     private final JButton runButton = new JButton("Compute & Plot");
     private final JProgressBar progressBar = new JProgressBar(0, 100);
@@ -161,16 +164,26 @@ public class QuaternarySquarePlotPanel extends JPanel {
         gbc.gridx = 1;
         form.add(resolutionSpinner, gbc);
 
-        gbc.gridy = 8; gbc.gridx = 0; gbc.gridwidth = 2;
+        gbc.gridy = 8; gbc.gridx = 0;
+        form.add(styledLabel("MCS L / Equil / Avg:"), gbc);
+        gbc.gridx = 1;
+        JPanel mcsRow = new JPanel(new GridLayout(1, 3, 3, 0));
+        mcsRow.setOpaque(false);
+        mcsRow.add(mcsLSpinner);
+        mcsRow.add(mcsEquilSpinner);
+        mcsRow.add(mcsAvgSpinner);
+        form.add(mcsRow, gbc);
+
+        gbc.gridy = 9; gbc.gridx = 0; gbc.gridwidth = 2;
         JLabel note = styledLabel("<html>Always computes both A-B-C-D and A-B-D-C<br>"
                 + "square plots (covers all 6 binary edges).</html>");
         note.setFont(note.getFont().deriveFont(Font.ITALIC, 10f));
         form.add(note, gbc);
 
-        gbc.gridy = 9; gbc.gridx = 0; gbc.gridwidth = 2;
+        gbc.gridy = 10; gbc.gridx = 0; gbc.gridwidth = 2;
         form.add(runButton, gbc);
 
-        gbc.gridy = 10;
+        gbc.gridy = 11;
         progressBar.setStringPainted(true);
         progressBar.setVisible(false);
         form.add(progressBar, gbc);
@@ -255,6 +268,10 @@ public class QuaternarySquarePlotPanel extends JPanel {
 
         double temperature = (Double) temperatureSpinner.getValue();
         int n = (Integer) resolutionSpinner.getValue();
+        CalculationService.McsParams mcsParams = new CalculationService.McsParams(
+                ((Number) mcsLSpinner.getValue()).intValue(),
+                ((Number) mcsEquilSpinner.getValue()).intValue(),
+                ((Number) mcsAvgSpinner.getValue()).intValue());
 
         String quantitySelection = (String) quantityCombo.getSelectedItem();
         QuaternarySquareScan.Quantity quantity;
@@ -291,12 +308,12 @@ public class QuaternarySquarePlotPanel extends JPanel {
                 };
 
                 QuaternarySquareScan.Result resultAbcd = QuaternarySquareScan.run(service, session,
-                        slotOrderAbcd, QuaternarySquareScan.Variant.STANDARD, temperature, quantity, n, progressSinkAbcd);
+                        slotOrderAbcd, QuaternarySquareScan.Variant.STANDARD, temperature, quantity, n, mcsParams, progressSinkAbcd);
                 File pngAbcd = SquarePlotRenderer.render(
                         slotOrderAbcd, sys.structure(), sys.model(), temperature, resultAbcd);
 
                 QuaternarySquareScan.Result resultAbdc = QuaternarySquareScan.run(service, session,
-                        slotOrderAbdc, QuaternarySquareScan.Variant.STANDARD, temperature, quantity, n, progressSinkAbdc);
+                        slotOrderAbdc, QuaternarySquareScan.Variant.STANDARD, temperature, quantity, n, mcsParams, progressSinkAbdc);
                 File pngAbdc = SquarePlotRenderer.render(
                         slotOrderAbdc, sys.structure(), sys.model(), temperature, resultAbdc);
 

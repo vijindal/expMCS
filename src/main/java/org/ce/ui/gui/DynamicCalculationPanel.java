@@ -1,15 +1,18 @@
 package org.ce.ui.gui;
 
+import org.ce.calculation.CalculationDescriptor.JobSpecifications;
+import org.ce.calculation.CalculationDescriptor.Mode;
 import org.ce.calculation.CalculationDescriptor.ModelSpecifications;
-import org.ce.model.ProgressEvent;
-import org.ce.model.ModelSession;
-import org.ce.model.mcs.McsSuggester;
-import org.ce.model.storage.Workspace.SystemId;
-import org.ce.calculation.CalculationDescriptor.*;
+import org.ce.calculation.CalculationDescriptor.Parameter;
+import org.ce.calculation.CalculationDescriptor.Property;
 import org.ce.calculation.ConditionsScan;
 import org.ce.calculation.QuantityDescriptor;
 import org.ce.calculation.Range;
 import org.ce.calculation.workflow.CalculationService;
+import org.ce.model.ModelSession;
+import org.ce.model.ProgressEvent;
+import org.ce.model.mcs.McsSuggester;
+import org.ce.model.storage.Workspace.SystemId;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -22,19 +25,29 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Metadata-driven calculation panel. Hosts system identity inputs (elements, structure,
- * model, engine) and dynamically builds parameter forms based on selected Property/Mode.
- * Automatically builds the session on Run — no separate Rebuild step required.
+ * MCS-focused simulation control panel in the Explorer sidebar.
+ *
+ * <p>Provides system identity selectors, segmented Run Mode (Single Point,
+ * T-Scan with Thermodynamic Integration, Composition Scan), MCS engine parameters
+ * ({@code L}, {@code nEquil}, {@code nAvg}, {@code REMC}, {@code Seed}), and
+ * multi-quantity selection for scan plots.</p>
  */
 public class DynamicCalculationPanel extends JPanel {
 
     private static final Color BG        = new Color(0x1E1E1E);
+    private static final Color CARD_BG   = new Color(0x252526);
+    private static final Color BORDER    = new Color(0x3C3C3C);
     private static final Color LABEL_FG  = new Color(0xBBBBBB);
+    private static final Color DIM_FG    = new Color(0x858585);
+    private static final Color ACCENT_FG = new Color(0x9CDCFE);
+    private static final Color WARN_FG   = new Color(0xDCDCAA);
+    private static final Color ERR_FG    = new Color(0xF44747);
 
-    // ── Dot colours ───────────────────────────────────────────────────────────
     private static final Color DOT_READY = new Color(0x4EC9B0);
     private static final Color DOT_BUSY  = new Color(0xDCDCAA);
     private static final Color DOT_NONE  = new Color(0xF44747);
+
+    public enum RunMode { SINGLE, T_SCAN, X_SCAN }
 
     private final WorkbenchContext          context;
     private final CalculationService        service;
@@ -43,26 +56,54 @@ public class DynamicCalculationPanel extends JPanel {
     private final Consumer<Object>          resultSink;
     private final Consumer<ProgressEvent>   chartSink;
     private final Runnable                  clearOutputSink;
+    private final QuantitiesPanel           quantitiesPanel;
 
-    // ── System identity (migrated from SessionBar) ────────────────────────────
-    private final JComboBox<String> elementsCombo  = makeEditable("Nb-Ti", "Cu-Au", "Al-Ti", "Nb-Mo");
-    private final JComboBox<String> structureCombo = makeEditable("BCC_A2", "FCC_A1", "HCP_A3");
+    // ── System identity ───────────────────────────────────────────────────────
+    private final JComboBox<String> elementsCombo  = makeEditable(
+            "Nb-Ti", "Nb-Zr", "V-Zr", "Nb-Ti-V", "Mo-Nb-Ta", "Nb-Ti-V-Zr", "Al-Nb-Ti-V");
+    private final JComboBox<String> structureCombo = makeEditable("BCC_A2", "BCC_B2", "FCC_A1", "HCP_A3");
     private final JComboBox<String> modelCombo     = makeEditable("T", "T2");
-    private final JComboBox<String> engineCombo    = new JComboBox<>(new String[]{"MCS"});
 
-    // ── Status indicator ──────────────────────────────────────────────────────
     private final DotIcon sessionDot   = new DotIcon(DOT_NONE);
     private final JLabel  sessionLabel = new JLabel("No session");
     private boolean       buildingSession = false;
 
-    private final JComboBox<Property> propertyCombo = new JComboBox<>();
-    private final JPanel              parameterForm = new JPanel(new GridBagLayout());
-    private final Map<Parameter, JComponent> parameterFields = new HashMap<>();
-    private final Map<String, JSpinner[]>    compSpinners    = new HashMap<>();
+    // ── Run Mode toggle ───────────────────────────────────────────────────────
+    private RunMode runMode = RunMode.T_SCAN;
+    private final JToggleButton singleBtn = new JToggleButton("Single Pt");
+    private final JToggleButton tScanBtn  = new JToggleButton("T-Scan (TI)");
+    private final JToggleButton xScanBtn  = new JToggleButton("x-Scan");
 
-    private final JButton runButton   = new JButton("Run Calculation");
-    private final JButton abortButton = new JButton("Abort");
-    private SwingWorker<?, ?> activeWorker = null;
+    // ── Conditions form ───────────────────────────────────────────────────────
+    private final JPanel formBody = new JPanel(new GridBagLayout());
+    private final JSpinner tSingleSpinner = new JSpinner(new SpinnerNumberModel(1000.0, 1.0, 10000.0, 50.0));
+    private final JSpinner tStartSpinner  = new JSpinner(new SpinnerNumberModel(400.0, 1.0, 10000.0, 50.0));
+    private final JSpinner tEndSpinner    = new JSpinner(new SpinnerNumberModel(2000.0, 1.0, 10000.0, 50.0));
+    private final JSpinner tStepSpinner   = new JSpinner(new SpinnerNumberModel(200.0, 1.0, 5000.0, 50.0));
+
+    private final JComboBox<String> scanElementCombo = new JComboBox<>();
+    private final JSpinner xStartSpinner = new JSpinner(new SpinnerNumberModel(0.1, 0.0, 1.0, 0.05));
+    private final JSpinner xEndSpinner   = new JSpinner(new SpinnerNumberModel(0.9, 0.0, 1.0, 0.05));
+    private final JSpinner xStepSpinner  = new JSpinner(new SpinnerNumberModel(0.1, 0.01, 1.0, 0.05));
+
+    private final Map<String, JSpinner> fixedCompSpinners = new LinkedHashMap<>();
+    private final JLabel dependentCompLabel = new JLabel();
+
+    // ── MCS Engine controls ───────────────────────────────────────────────────
+    private final JSpinner  lSpinner     = new JSpinner(new SpinnerNumberModel(6, 2, 24, 1));
+    private final JSpinner  equilSpinner = new JSpinner(new SpinnerNumberModel(2160, 0, 10000000, 100));
+    private final JSpinner  avgSpinner   = new JSpinner(new SpinnerNumberModel(4320, 10, 10000000, 100));
+    private final JLabel    siteBadge    = new JLabel();
+    private final JLabel    mcsHintLabel = new JLabel();
+    private final JCheckBox remcCheck    = new JCheckBox("REMC (Parallel Tempering)");
+    private final JTextField seedField   = new JTextField();
+
+    // ── Execution controls ────────────────────────────────────────────────────
+    private final JButton      runButton   = new JButton("Run Simulation");
+    private final JButton      abortButton = new JButton("Abort");
+    private final JProgressBar progressBar = new JProgressBar(0, 100);
+    private SwingWorker<?, ?>  activeWorker = null;
+    private boolean            syncingCombos = false;
 
     public DynamicCalculationPanel(org.ce.ExpMcsContext appCtx,
                                    WorkbenchContext context,
@@ -72,159 +113,408 @@ public class DynamicCalculationPanel extends JPanel {
                                    Consumer<ProgressEvent> chartSink,
                                    Runnable clearOutputSink,
                                    QuantityDescriptor.SelectionModel quantityModel) {
-        this.context    = context;
-        this.service    = appCtx.getCalculationService();
-        this.statusSink = statusSink;
-        this.logSink    = logSink;
-        this.resultSink = resultSink;
-        this.chartSink  = chartSink;
+        this.context         = context;
+        this.service         = appCtx.getCalculationService();
+        this.statusSink      = statusSink;
+        this.logSink         = logSink;
+        this.resultSink      = resultSink;
+        this.chartSink       = chartSink;
         this.clearOutputSink = clearOutputSink;
+        this.quantitiesPanel = new QuantitiesPanel(quantityModel, context);
 
         setBackground(BG);
-        setLayout(new BorderLayout());
-        setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        setLayout(new BorderLayout(0, 6));
+        setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        // ── System header ─────────────────────────────────────────────────────
-        add(buildSystemPanel(), BorderLayout.NORTH);
+        add(buildSystemCard(), BorderLayout.NORTH);
 
-        // ── Wire combo listeners → context.setSystem() ────────────────────────
+        // Wire system identity listeners
         DocumentListener pushSystem = new DocumentListener() {
-            public void insertUpdate(DocumentEvent e)  { pushSystemToContext(); }
-            public void removeUpdate(DocumentEvent e)  { pushSystemToContext(); }
-            public void changedUpdate(DocumentEvent e) { pushSystemToContext(); }
+            public void insertUpdate(DocumentEvent e)  { onSystemEdited(); }
+            public void removeUpdate(DocumentEvent e)  { onSystemEdited(); }
+            public void changedUpdate(DocumentEvent e) { onSystemEdited(); }
         };
         editorDoc(elementsCombo).addDocumentListener(pushSystem);
         editorDoc(structureCombo).addDocumentListener(pushSystem);
         editorDoc(modelCombo).addDocumentListener(pushSystem);
-        elementsCombo.addActionListener(e -> pushSystemToContext());
-        structureCombo.addActionListener(e -> pushSystemToContext());
-        modelCombo.addActionListener(e -> pushSystemToContext());
+        elementsCombo.addActionListener(e -> onSystemEdited());
+        structureCombo.addActionListener(e -> onSystemEdited());
+        modelCombo.addActionListener(e -> onSystemEdited());
 
-        // Elements combo can change independently of the session (before rebuild) —
-        // keep the composition form's element list from going stale.
-        editorDoc(elementsCombo).addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e)  { rebuildParameterForm(); }
-            public void removeUpdate(DocumentEvent e)  { rebuildParameterForm(); }
-            public void changedUpdate(DocumentEvent e) { rebuildParameterForm(); }
-        });
-        elementsCombo.addActionListener(e -> rebuildParameterForm());
-
-        // Engine change invalidates session status dot and rebuilds property options
-        engineCombo.addActionListener(e -> onSessionChanged(null));
-
-        // Pull system changes from other panels (e.g. CECManagementPanel)
         context.addChangeListener(this::syncCombosFromContext);
-
-        // ── Session observer ──────────────────────────────────────────────────
         context.addSessionListener(this::onSessionChanged);
 
-        propertyCombo.addActionListener(e -> {
-            rebuildParameterForm();
-            updateSelectionModel(quantityModel);
-        });
+        // Wire Run Mode toggle
+        ButtonGroup modeGroup = new ButtonGroup();
+        for (JToggleButton btn : List.of(singleBtn, tScanBtn, xScanBtn)) {
+            modeGroup.add(btn);
+            btn.setFocusPainted(false);
+            btn.setFont(btn.getFont().deriveFont(Font.BOLD, 10f));
+        }
+        tScanBtn.setSelected(true);
+        singleBtn.addActionListener(e -> setRunMode(RunMode.SINGLE));
+        tScanBtn.addActionListener(e -> setRunMode(RunMode.T_SCAN));
+        xScanBtn.addActionListener(e -> setRunMode(RunMode.X_SCAN));
 
-        // ── Parameter Form (Scrollable) ──────────────────────────────────────
-        parameterForm.setBackground(BG);
-        JPanel scrollContent = new JPanel(new BorderLayout());
-        scrollContent.setOpaque(false);
-        scrollContent.setBackground(BG);
-        scrollContent.add(parameterForm, BorderLayout.NORTH);
-        JScrollPane scroll = new JScrollPane(scrollContent,
+        scanElementCombo.addActionListener(e -> rebuildForm());
+
+        // Wire McsSuggester auto-rescaling when L changes
+        lSpinner.addChangeListener(e -> updateMcsSuggestion());
+        updateMcsSuggestion();
+
+        // Scrollable form body
+        formBody.setBackground(BG);
+        JPanel scrollWrap = new JPanel(new BorderLayout());
+        scrollWrap.setOpaque(false);
+        scrollWrap.add(formBody, BorderLayout.NORTH);
+        JScrollPane scroll = new JScrollPane(scrollWrap,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(null);
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
         scroll.getViewport().setBackground(BG);
-
-        // ── Buttons ──────────────────────────────────────────────────────────
-        runButton.addActionListener(e -> startExecution());
-        abortButton.addActionListener(e -> { if (activeWorker != null) activeWorker.cancel(true); });
-        abortButton.setEnabled(false);
-        abortButton.setForeground(new Color(0xF44747));
-        runButton.setPreferredSize(new Dimension(0, 32));
-        abortButton.setPreferredSize(new Dimension(0, 32));
-
-        JPanel buttonPanel = new JPanel(new GridLayout(1, 2, 6, 0));
-        buttonPanel.setBackground(BG);
-        buttonPanel.add(runButton);
-        buttonPanel.add(abortButton);
-        buttonPanel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(0x3C3C3C)),
-            BorderFactory.createEmptyBorder(8, 0, 0, 0)
-        ));
-
-        // ── Assemble ─────────────────────────────────────────────────────────
         add(scroll, BorderLayout.CENTER);
-        add(buttonPanel, BorderLayout.SOUTH);
 
-        // Initial state
+        add(buildFooter(), BorderLayout.SOUTH);
+
+        // Initial populate
         pushSystemToContext();
         syncCombosFromContext();
+        rebuildForm();
         updateButtonState();
     }
 
     // =========================================================================
-    // System panel
+    // System Identity Card
     // =========================================================================
 
-    private JPanel buildSystemPanel() {
+    private JPanel buildSystemCard() {
         elementsCombo.setPreferredSize(null);
         structureCombo.setPreferredSize(null);
         modelCombo.setPreferredSize(null);
-        engineCombo.setPreferredSize(null);
 
         JPanel p = new JPanel(new GridBagLayout());
-        p.setBackground(new Color(0x252526));
+        p.setBackground(CARD_BG);
         p.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(0x3C3C3C)),
-            BorderFactory.createEmptyBorder(6, 8, 8, 8)
-        ));
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
 
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill      = GridBagConstraints.HORIZONTAL;
-        gbc.weightx   = 1.0;
-        gbc.gridx     = 0;
-        gbc.gridwidth = GridBagConstraints.REMAINDER;
+        GridBagConstraints g = new GridBagConstraints();
+        g.fill = GridBagConstraints.HORIZONTAL;
+        g.weightx = 1.0;
+        g.gridx = 0;
+
         int row = 0;
+        g.gridy = row++; g.gridwidth = 2; g.insets = new Insets(0, 0, 2, 0);
+        p.add(sectionLabel("SYSTEM IDENTITY"), g);
 
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 2, 0);
-        p.add(sectionLabel("ELEMENTS"), gbc);
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 6, 0);
-        p.add(elementsCombo, gbc);
+        g.gridy = row++; g.insets = new Insets(0, 0, 6, 0);
+        p.add(elementsCombo, g);
 
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 2, 0);
-        p.add(sectionLabel("STRUCTURE"), gbc);
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 6, 0);
-        p.add(structureCombo, gbc);
+        g.gridy = row++; g.gridwidth = 1; g.weightx = 0.55; g.insets = new Insets(0, 0, 6, 4);
+        p.add(structureCombo, g);
+        g.gridx = 1; g.weightx = 0.45; g.insets = new Insets(0, 0, 6, 0);
+        p.add(modelCombo, g);
 
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 2, 0);
-        p.add(sectionLabel("MODEL"), gbc);
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 6, 0);
-        p.add(modelCombo, gbc);
-
-        gbc.gridy = row++; gbc.insets = new Insets(0, 0, 2, 0);
-        p.add(sectionLabel("ENGINE"), gbc);
-
-        gbc.gridy = row; gbc.insets = new Insets(0, 0, 0, 0);
-        JPanel engineRow = new JPanel(new BorderLayout(6, 0));
-        engineRow.setOpaque(false);
-        engineRow.add(engineCombo, BorderLayout.CENTER);
-        sessionLabel.setForeground(new Color(0x9CDCFE));
+        g.gridx = 0; g.gridy = row; g.gridwidth = 2; g.weightx = 1.0; g.insets = new Insets(0, 0, 0, 0);
+        JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        statusRow.setOpaque(false);
+        sessionLabel.setForeground(ACCENT_FG);
         sessionLabel.setFont(sessionLabel.getFont().deriveFont(11f));
-        JPanel statusChip = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        statusChip.setOpaque(false);
-        statusChip.add(new JLabel(sessionDot));
-        statusChip.add(sessionLabel);
-        engineRow.add(statusChip, BorderLayout.EAST);
-        p.add(engineRow, gbc);
+        statusRow.add(new JLabel(sessionDot));
+        statusRow.add(sessionLabel);
+        p.add(statusRow, g);
 
         return p;
     }
 
+    private JPanel buildFooter() {
+        runButton.addActionListener(e -> startExecution());
+        abortButton.addActionListener(e -> { if (activeWorker != null) activeWorker.cancel(true); });
+        abortButton.setEnabled(false);
+        abortButton.setForeground(ERR_FG);
+        runButton.setPreferredSize(new Dimension(0, 32));
+        abortButton.setPreferredSize(new Dimension(0, 32));
+
+        JPanel btnRow = new JPanel(new GridLayout(1, 2, 6, 0));
+        btnRow.setOpaque(false);
+        btnRow.add(runButton);
+        btnRow.add(abortButton);
+
+        progressBar.setStringPainted(true);
+        progressBar.setString("Idle");
+        progressBar.setPreferredSize(new Dimension(0, 16));
+        progressBar.setFont(progressBar.getFont().deriveFont(10f));
+
+        JPanel footer = new JPanel(new BorderLayout(0, 6));
+        footer.setBackground(BG);
+        footer.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, BORDER),
+                BorderFactory.createEmptyBorder(8, 0, 0, 0)));
+        footer.add(btnRow, BorderLayout.NORTH);
+        footer.add(progressBar, BorderLayout.SOUTH);
+        return footer;
+    }
+
     // =========================================================================
-    // Context push/pull
+    // Form Rebuild
     // =========================================================================
+
+    private void setRunMode(RunMode mode) {
+        this.runMode = mode;
+        quantitiesPanel.setTiAvailable(mode == RunMode.T_SCAN);
+        rebuildForm();
+    }
+
+    private void rebuildForm() {
+        formBody.removeAll();
+        fixedCompSpinners.clear();
+
+        GridBagConstraints g = new GridBagConstraints();
+        g.fill = GridBagConstraints.HORIZONTAL;
+        g.weightx = 1.0;
+        g.gridx = 0;
+        int row = 0;
+
+        // 1. Run Mode toggle bar
+        JPanel modeRow = new JPanel(new GridLayout(1, 3, 3, 0));
+        modeRow.setOpaque(false);
+        modeRow.add(singleBtn);
+        modeRow.add(tScanBtn);
+        modeRow.add(xScanBtn);
+        g.gridy = row++; g.insets = new Insets(0, 0, 8, 0);
+        formBody.add(modeRow, g);
+
+        // 2. Conditions Card
+        g.gridy = row++; g.insets = new Insets(0, 0, 8, 0);
+        formBody.add(buildConditionsCard(), g);
+
+        // 3. MCS Parameters Card
+        g.gridy = row++; g.insets = new Insets(0, 0, 8, 0);
+        formBody.add(buildMcsCard(), g);
+
+        // 4. Plot Quantities Card
+        JPanel qtyCard = new JPanel(new BorderLayout());
+        qtyCard.setBackground(CARD_BG);
+        qtyCard.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+        qtyCard.add(quantitiesPanel, BorderLayout.CENTER);
+        g.gridy = row++; g.insets = new Insets(0, 0, 4, 0);
+        formBody.add(qtyCard, g);
+
+        // Bottom glue
+        g.gridy = row; g.weighty = 1.0; g.fill = GridBagConstraints.BOTH;
+        JPanel spacer = new JPanel();
+        spacer.setOpaque(false);
+        formBody.add(spacer, g);
+
+        formBody.revalidate();
+        formBody.repaint();
+        updateButtonState();
+    }
+
+    private JPanel buildConditionsCard() {
+        JPanel card = new JPanel(new GridBagLayout());
+        card.setBackground(CARD_BG);
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+
+        GridBagConstraints g = new GridBagConstraints();
+        g.fill = GridBagConstraints.HORIZONTAL;
+        g.weightx = 1.0;
+        g.gridx = 0;
+        int r = 0;
+
+        JPanel hdr = new JPanel(new BorderLayout());
+        hdr.setOpaque(false);
+        hdr.add(sectionLabel("CONDITIONS"), BorderLayout.WEST);
+        JLabel tiNote = new JLabel(runMode == RunMode.T_SCAN ? "TI -> G, S" : "H, Cp, CFs, SRO");
+        tiNote.setFont(tiNote.getFont().deriveFont(10f));
+        tiNote.setForeground(ACCENT_FG);
+        hdr.add(tiNote, BorderLayout.EAST);
+        g.gridy = r++; g.insets = new Insets(0, 0, 6, 0);
+        card.add(hdr, g);
+
+        // Temperature row(s)
+        if (runMode == RunMode.T_SCAN) {
+            g.gridy = r++; g.insets = new Insets(0, 0, 2, 0);
+            card.add(fieldLabel("Temperature T (K)"), g);
+            JPanel tGrid = new JPanel(new GridLayout(1, 3, 4, 0));
+            tGrid.setOpaque(false);
+            tGrid.add(miniField("Start", tStartSpinner));
+            tGrid.add(miniField("End", tEndSpinner));
+            tGrid.add(miniField("Step", tStepSpinner));
+            g.gridy = r++; g.insets = new Insets(0, 0, 8, 0);
+            card.add(tGrid, g);
+        } else {
+            g.gridy = r++; g.insets = new Insets(0, 0, 2, 0);
+            card.add(fieldLabel("Temperature T (K)"), g);
+            tSingleSpinner.setPreferredSize(new Dimension(1, 24));
+            g.gridy = r++; g.insets = new Insets(0, 0, 8, 0);
+            card.add(tSingleSpinner, g);
+        }
+
+        // Composition rows
+        List<String> elems = currentSystemId().elementList();
+        if (elems.size() >= 2) {
+            String depEl = elems.get(0);
+            List<String> indep = elems.subList(1, elems.size());
+
+            if (runMode == RunMode.X_SCAN) {
+                String prevSelected = (String) scanElementCombo.getSelectedItem();
+                scanElementCombo.removeAllItems();
+                for (String el : indep) scanElementCombo.addItem(el);
+                if (prevSelected != null && indep.contains(prevSelected)) {
+                    scanElementCombo.setSelectedItem(prevSelected);
+                }
+                String scanEl = (String) scanElementCombo.getSelectedItem();
+
+                if (indep.size() > 1) {
+                    g.gridy = r++; g.insets = new Insets(0, 0, 2, 0);
+                    card.add(fieldLabel("Scan Element"), g);
+                    g.gridy = r++; g.insets = new Insets(0, 0, 6, 0);
+                    card.add(scanElementCombo, g);
+                }
+
+                g.gridy = r++; g.insets = new Insets(0, 0, 2, 0);
+                card.add(fieldLabel("x(" + scanEl + ") Range"), g);
+                JPanel xGrid = new JPanel(new GridLayout(1, 3, 4, 0));
+                xGrid.setOpaque(false);
+                xGrid.add(miniField("Start", xStartSpinner));
+                xGrid.add(miniField("End", xEndSpinner));
+                xGrid.add(miniField("Step", xStepSpinner));
+                g.gridy = r++; g.insets = new Insets(0, 0, 6, 0);
+                card.add(xGrid, g);
+
+                double defFixed = Math.round((1.0 / elems.size()) * 100.0) / 100.0;
+                for (String el : indep) {
+                    if (el.equals(scanEl)) continue;
+                    JSpinner sp = new JSpinner(new SpinnerNumberModel(defFixed, 0.0, 1.0, 0.05));
+                    sp.addChangeListener(e -> updateDependentCompositionLabel());
+                    fixedCompSpinners.put(el, sp);
+                    g.gridy = r++; g.insets = new Insets(0, 0, 4, 0);
+                    card.add(labeledRow("x(" + el + ") fixed", sp), g);
+                }
+            } else {
+                double defVal = Math.round((1.0 / elems.size()) * 1000.0) / 1000.0;
+                for (String el : indep) {
+                    JSpinner sp = new JSpinner(new SpinnerNumberModel(defVal, 0.0, 1.0, 0.05));
+                    sp.addChangeListener(e -> updateDependentCompositionLabel());
+                    fixedCompSpinners.put(el, sp);
+                    g.gridy = r++; g.insets = new Insets(0, 0, 4, 0);
+                    card.add(labeledRow("x(" + el + ")", sp), g);
+                }
+            }
+
+            dependentCompLabel.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+            updateDependentCompositionLabel();
+            g.gridy = r++; g.insets = new Insets(2, 0, 0, 0);
+            card.add(dependentCompLabel, g);
+            if (runMode == RunMode.X_SCAN) {
+                dependentCompLabel.setText(depEl + " (derived: 1 - sum)");
+                dependentCompLabel.setForeground(DIM_FG);
+            }
+        }
+        return card;
+    }
+
+    private JPanel buildMcsCard() {
+        JPanel card = new JPanel(new GridBagLayout());
+        card.setBackground(CARD_BG);
+        card.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+
+        GridBagConstraints g = new GridBagConstraints();
+        g.fill = GridBagConstraints.HORIZONTAL;
+        g.weightx = 1.0;
+        g.gridx = 0;
+        int r = 0;
+
+        JPanel hdr = new JPanel(new BorderLayout());
+        hdr.setOpaque(false);
+        hdr.add(sectionLabel("MCS ENGINE"), BorderLayout.WEST);
+        siteBadge.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+        hdr.add(siteBadge, BorderLayout.EAST);
+        g.gridy = r++; g.insets = new Insets(0, 0, 6, 0);
+        card.add(hdr, g);
+
+        JPanel row = new JPanel(new GridLayout(1, 3, 4, 0));
+        row.setOpaque(false);
+        row.add(miniField("L", lSpinner));
+        row.add(miniField("Equil", equilSpinner));
+        row.add(miniField("Avg", avgSpinner));
+        g.gridy = r++; g.insets = new Insets(0, 0, 4, 0);
+        card.add(row, g);
+
+        mcsHintLabel.setFont(mcsHintLabel.getFont().deriveFont(10f));
+        mcsHintLabel.setForeground(DIM_FG);
+        g.gridy = r++; g.insets = new Insets(0, 0, 6, 0);
+        card.add(mcsHintLabel, g);
+
+        remcCheck.setOpaque(false);
+        remcCheck.setForeground(LABEL_FG);
+        remcCheck.setFont(remcCheck.getFont().deriveFont(11f));
+        remcCheck.setEnabled(runMode == RunMode.T_SCAN);
+        if (runMode != RunMode.T_SCAN) remcCheck.setSelected(false);
+        remcCheck.setToolTipText("Run Parallel Tempering (ReplicaExchangeEngine) across the temperature ladder");
+        g.gridy = r++; g.insets = new Insets(0, 0, 4, 0);
+        card.add(remcCheck, g);
+
+        seedField.setToolTipText("Optional integer RNG seed for deterministic runs (leave blank for random)");
+        seedField.setPreferredSize(new Dimension(1, 22));
+        g.gridy = r; g.insets = new Insets(0, 0, 0, 0);
+        card.add(labeledRow("Seed (opt.)", seedField), g);
+
+        return card;
+    }
+
+    private void updateMcsSuggestion() {
+        int L = (Integer) lSpinner.getValue();
+        McsSuggester.Suggestion s = McsSuggester.suggest(L);
+        equilSpinner.setValue(s.nEquil());
+        avgSpinner.setValue(s.nAvg());
+        int N = 2 * L * L * L;
+        siteBadge.setText("N = " + N + (L < 6 ? " (small)" : " sites"));
+        siteBadge.setForeground(L < 6 ? WARN_FG : ACCENT_FG);
+        mcsHintLabel.setText(String.format("Suggested: >=%d equil, >=%d avg", s.nEquil(), s.nAvg()));
+    }
+
+    private void updateDependentCompositionLabel() {
+        List<String> elems = currentSystemId().elementList();
+        if (elems.isEmpty()) return;
+        String depEl = elems.get(0);
+        if (runMode == RunMode.X_SCAN) {
+            dependentCompLabel.setText(depEl + " (derived: 1 - sum)");
+            dependentCompLabel.setForeground(DIM_FG);
+            return;
+        }
+        double sum = 0.0;
+        for (JSpinner sp : fixedCompSpinners.values()) {
+            sum += ((Number) sp.getValue()).doubleValue();
+        }
+        double rem = 1.0 - sum;
+        dependentCompLabel.setText(String.format("x(%s) = %.4f (derived)", depEl, rem));
+        dependentCompLabel.setForeground(rem < -1e-6 || rem > 1.0 + 1e-6 ? ERR_FG : DIM_FG);
+    }
+
+    // =========================================================================
+    // Context push/pull & session observer
+    // =========================================================================
+
+    private void onSystemEdited() {
+        if (syncingCombos) return;
+        String el = editorText(elementsCombo);
+        if (el.isBlank()) {
+            // Skip transient removeUpdate fired by JTextComponent.setText()
+            updateButtonState();
+            return;
+        }
+        pushSystemToContext();
+    }
 
     private void pushSystemToContext() {
         String el  = editorText(elementsCombo);
@@ -239,132 +529,49 @@ public class DynamicCalculationPanel extends JPanel {
     private void syncCombosFromContext() {
         SystemId sys = context.getSystem();
         if (sys == null) return;
-        setEditorText(elementsCombo,  sys.elements());
-        setEditorText(structureCombo, sys.structure());
-        setEditorText(modelCombo,     sys.model());
+        syncingCombos = true;
+        try {
+            setEditorText(elementsCombo,  sys.elements());
+            setEditorText(structureCombo, sys.structure());
+            setEditorText(modelCombo,     sys.model());
+        } finally {
+            syncingCombos = false;
+        }
+        rebuildForm();
     }
 
-    /** Single source of truth for the current system identity: prefers the live
-     *  elements-combo text, falling back to the active session if the combo is blank. */
     private SystemId currentSystemId() {
         String el = editorText(elementsCombo);
         if (el.isBlank()) {
-            ModelSession s = context.getActiveSession();
-            if (s != null) el = s.systemId.elements();
+            SystemId ctxSys = context.getSystem();
+            if (ctxSys != null) el = ctxSys.elements();
+            else {
+                ModelSession s = context.getActiveSession();
+                if (s != null) el = s.systemId.elements();
+            }
         }
-        return new SystemId(el, editorText(structureCombo), editorText(modelCombo));
+        try {
+            SystemId sys = new SystemId(el, editorText(structureCombo), editorText(modelCombo));
+            if (sys.elementList().isEmpty()) throw new IllegalArgumentException("Empty element list");
+            return sys;
+        } catch (IllegalArgumentException ex) {
+            return new SystemId("Nb-Ti", "BCC_A2", "T");
+        }
     }
 
-    // =========================================================================
-    // Session observer
-    // =========================================================================
-
     private void onSessionChanged(ModelSession session) {
-        ModelSession.EngineConfig engine = (session != null)
-                ? session.engineConfig
-                : ModelSession.EngineConfig.valueOf((String) engineCombo.getSelectedItem());
-
         if (session != null) {
             sessionDot.setColor(DOT_READY);
             sessionLabel.setText("Ready: " + session.label());
-            engineCombo.setSelectedItem(session.engineConfig.name());
         } else if (buildingSession) {
             sessionDot.setColor(DOT_BUSY);
-            sessionLabel.setText("Building…");
+            sessionLabel.setText("Building...");
         } else {
             sessionDot.setColor(DOT_NONE);
             sessionLabel.setText("No session");
         }
         repaint();
-        rebuildPropertyOptions(engine);
         updateButtonState();
-    }
-
-    // =========================================================================
-    // Property / parameter form
-    // =========================================================================
-
-    private void rebuildPropertyOptions(ModelSession.EngineConfig engine) {
-        propertyCombo.removeAllItems();
-        List<Property> props = Registry.getAvailableProperties(engine);
-        for (Property p : props) propertyCombo.addItem(p);
-        rebuildParameterForm();
-    }
-
-    private void rebuildParameterForm() {
-        parameterForm.removeAll();
-        parameterFields.clear();
-        compSpinners.clear();
-
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.weightx = 1.0;
-        gbc.gridx = 0;
-        int row = 0;
-
-        // ── Header: Property Selection ──
-        gbc.insets = new Insets(0, 0, 4, 0);
-        gbc.gridy = row++;
-        parameterForm.add(createLabel("Property"), gbc);
-        gbc.gridy = row++;
-        parameterForm.add(propertyCombo, gbc);
-
-        gbc.insets = new Insets(12, 0, 0, 0);
-
-        Property prop = (Property) propertyCombo.getSelectedItem();
-        if (prop == null) {
-            updateUIState();
-            return;
-        }
-
-        Mode mode = Mode.ANALYSIS;
-        ModelSession session = context.getActiveSession();
-        ModelSession.EngineConfig engine = (session != null)
-                ? session.engineConfig
-                : ModelSession.EngineConfig.valueOf((String) engineCombo.getSelectedItem());
-        List<Parameter> requirements = Registry.getRequirements(prop, mode, engine);
-
-        int i = 0;
-        while (i < requirements.size()) {
-            Parameter p = requirements.get(i);
-            gbc.gridy = row++;
-
-            if (p == Parameter.CONDITIONS_SCAN) {
-
-                parameterForm.add(createRangeRow("T (Temperature)", Parameter.T_START, Parameter.T_END, Parameter.T_STEP), gbc);
-                gbc.gridy = row++;
-
-                List<String> elements = currentSystemId().elementList();
-                for (String elem : elements.subList(1, elements.size())) {
-                    parameterForm.add(createCompRangeRow(elem), gbc);
-                    if (!elem.equals(elements.get(elements.size() - 1))) gbc.gridy = row++;
-                }
-                i++;
-            } else if (p == Parameter.MCS_L && i + 2 < requirements.size() &&
-                       requirements.get(i+1) == Parameter.MCS_NEQUIL && requirements.get(i+2) == Parameter.MCS_NAVG) {
-
-                parameterForm.add(createMcsGroup(), gbc);
-                i += 3;
-            } else {
-                JPanel pnl = new JPanel(new BorderLayout(0, 2));
-                pnl.setOpaque(false);
-                pnl.add(createLabel(p.name), BorderLayout.NORTH);
-                JComponent editor = ParameterFieldFactory.createEditor(p, null);
-                parameterFields.put(p, editor);
-                pnl.add(editor, BorderLayout.CENTER);
-                parameterForm.add(pnl, gbc);
-                i++;
-            }
-            gbc.insets = new Insets(10, 0, 0, 0);
-        }
-
-        // Vertical spacer at bottom
-        gbc.gridy = row++;
-        gbc.weighty = 1.0;
-        gbc.fill = GridBagConstraints.BOTH;
-        parameterForm.add(new JPanel() {{ setOpaque(false); }}, gbc);
-
-        updateUIState();
     }
 
     // =========================================================================
@@ -375,62 +582,111 @@ public class DynamicCalculationPanel extends JPanel {
         String el  = editorText(elementsCombo);
         String str = editorText(structureCombo);
         String mod = editorText(modelCombo);
-        String eng = (String) engineCombo.getSelectedItem();
-
         if (el.isBlank() || str.isBlank() || mod.isBlank()) {
             logSink.accept("Error: Elements, Structure, and Model must be specified.");
             return;
         }
 
+        Long seed = null;
+        String seedText = seedField.getText().trim();
+        if (!seedText.isEmpty()) {
+            try {
+                seed = Long.parseLong(seedText);
+            } catch (NumberFormatException ex) {
+                logSink.accept("Error: Seed must be an integer (got '" + seedText + "').");
+                return;
+            }
+        }
+
+        Range tRange;
+        Map<String, Range> compRanges = new LinkedHashMap<>();
+        List<String> elems = currentSystemId().elementList();
+
+        if (runMode == RunMode.SINGLE) {
+            double t = ((Number) tSingleSpinner.getValue()).doubleValue();
+            tRange = Range.fixed(t);
+            for (String sym : elems.subList(1, elems.size())) {
+                double x = ((Number) fixedCompSpinners.get(sym).getValue()).doubleValue();
+                compRanges.put(sym, Range.fixed(x));
+            }
+        } else if (runMode == RunMode.T_SCAN) {
+            tRange = new Range(
+                    ((Number) tStartSpinner.getValue()).doubleValue(),
+                    ((Number) tEndSpinner.getValue()).doubleValue(),
+                    ((Number) tStepSpinner.getValue()).doubleValue());
+            for (String sym : elems.subList(1, elems.size())) {
+                double x = ((Number) fixedCompSpinners.get(sym).getValue()).doubleValue();
+                compRanges.put(sym, Range.fixed(x));
+            }
+        } else {
+            double t = ((Number) tSingleSpinner.getValue()).doubleValue();
+            tRange = Range.fixed(t);
+            String scanEl = (String) scanElementCombo.getSelectedItem();
+            for (String sym : elems.subList(1, elems.size())) {
+                if (sym.equals(scanEl)) {
+                    compRanges.put(sym, new Range(
+                            ((Number) xStartSpinner.getValue()).doubleValue(),
+                            ((Number) xEndSpinner.getValue()).doubleValue(),
+                            ((Number) xStepSpinner.getValue()).doubleValue()));
+                } else {
+                    double x = ((Number) fixedCompSpinners.get(sym).getValue()).doubleValue();
+                    compRanges.put(sym, Range.fixed(x));
+                }
+            }
+        }
+
+        ConditionsScan scan;
+        try {
+            scan = new ConditionsScan(tRange, compRanges);
+        } catch (IllegalArgumentException ex) {
+            logSink.accept("Error in scan conditions: " + ex.getMessage());
+            return;
+        }
+
         clearOutputSink.run();
 
-        Property prop = (Property) propertyCombo.getSelectedItem();
-        Mode mode = Mode.ANALYSIS;
-
-        ModelSpecifications modelSpecs = new ModelSpecifications(
-                el, str, mod, ModelSession.EngineConfig.valueOf(eng));
-
-        JobSpecifications specs = new JobSpecifications(prop, mode);
-
-        parameterFields.forEach((p, editor) -> {
-            if (editor instanceof JSpinner) {
-                specs.set(p, ((JSpinner) editor).getValue());
-            }
-        });
-
-        if (!compSpinners.isEmpty()) {
-            Range tRange = new Range(
-                    (Double) ((JSpinner) parameterFields.get(Parameter.T_START)).getValue(),
-                    (Double) ((JSpinner) parameterFields.get(Parameter.T_END)).getValue(),
-                    (Double) ((JSpinner) parameterFields.get(Parameter.T_STEP)).getValue());
-
-            Map<String, Range> ranges = new LinkedHashMap<>();
-            List<String> elems = currentSystemId().elementList();
-            for (String sym : elems.subList(1, elems.size())) {
-                JSpinner[] sp = compSpinners.get(sym);
-                if (sp == null) {
-                    logSink.accept("Error: composition input missing for '" + sym
-                            + "'. Re-select the property to rebuild the form.");
-                    return;
-                }
-                ranges.put(sym, new Range((Double) sp[0].getValue(), (Double) sp[1].getValue(), (Double) sp[2].getValue()));
-            }
-            specs.set(Parameter.CONDITIONS_SCAN, new ConditionsScan(tRange, ranges));
-        }
+        ModelSpecifications modelSpecs = new ModelSpecifications(el, str, mod, ModelSession.EngineConfig.MCS);
+        JobSpecifications specs = new JobSpecifications(Property.ENTHALPY, Mode.ANALYSIS);
+        specs.set(Parameter.CONDITIONS_SCAN, scan);
+        specs.set(Parameter.MCS_L, ((Number) lSpinner.getValue()).intValue());
+        specs.set(Parameter.MCS_NEQUIL, ((Number) equilSpinner.getValue()).intValue());
+        specs.set(Parameter.MCS_NAVG, ((Number) avgSpinner.getValue()).intValue());
+        if (seed != null) specs.set(Parameter.MCS_SEED, seed);
+        specs.set(Parameter.MCS_REMC, remcCheck.isSelected() && runMode == RunMode.T_SCAN);
 
         buildingSession = true;
         sessionDot.setColor(DOT_BUSY);
-        sessionLabel.setText("Building…");
+        sessionLabel.setText("Running...");
         runButton.setEnabled(false);
         abortButton.setEnabled(true);
+        progressBar.setValue(0);
+        progressBar.setString("Running MCS...");
+        if (statusSink != null) statusSink.accept("Running MCS (" + runMode + ")...");
         repaint();
+
+        Consumer<ProgressEvent> forwardProgress = evt -> {
+            if (chartSink != null) chartSink.accept(evt);
+            if (evt instanceof ProgressEvent.ScanPoint sp) {
+                int pct = sp.total > 0 ? (int) Math.round(100.0 * sp.index / sp.total) : 0;
+                SwingUtilities.invokeLater(() -> {
+                    progressBar.setValue(pct);
+                    progressBar.setString("Point " + sp.index + " / " + sp.total);
+                });
+            } else if (evt instanceof ProgressEvent.McSweep ms && runMode == RunMode.SINGLE && ms.totalSteps > 0) {
+                if (ms.step % Math.max(1, ms.totalSteps / 40) == 0 || ms.step == ms.totalSteps) {
+                    int pct = (int) Math.round(100.0 * ms.step / ms.totalSteps);
+                    SwingUtilities.invokeLater(() -> {
+                        progressBar.setValue(pct);
+                        progressBar.setString((ms.equilibration ? "Equil " : "Avg ") + pct + "%");
+                    });
+                }
+            }
+        };
 
         activeWorker = new SwingWorker<Object, String>() {
             @Override
             protected Object doInBackground() throws Exception {
-                // service.execute() calls getOrBuildSession() internally —
-                // cluster identification runs once per unique (el, str, mod, eng)
-                return service.execute(modelSpecs, specs, this::publish, chartSink);
+                return service.execute(modelSpecs, specs, this::publish, forwardProgress);
             }
 
             @Override
@@ -447,12 +703,23 @@ public class DynamicCalculationPanel extends JPanel {
                     ModelSession built = service.getLastCachedSession();
                     if (built != null) context.setActiveSession(built);
                     if (result != null) resultSink.accept(result);
+                    progressBar.setValue(100);
+                    progressBar.setString("Complete");
+                    if (statusSink != null) statusSink.accept("MCS calculation complete.");
+                } catch (java.util.concurrent.CancellationException ce) {
+                    sessionDot.setColor(DOT_NONE);
+                    sessionLabel.setText("Aborted");
+                    progressBar.setString("Aborted");
+                    if (statusSink != null) statusSink.accept("Calculation aborted.");
+                    logSink.accept("Calculation aborted by user.");
                 } catch (Exception e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
                     sessionDot.setColor(DOT_NONE);
                     sessionLabel.setText("Build/run failed");
+                    progressBar.setString("Failed");
                     repaint();
-                    statusSink.accept("Error: " + e.getLocalizedMessage());
-                    logSink.accept("Error: " + e.getLocalizedMessage());
+                    if (statusSink != null) statusSink.accept("Error: " + cause.getMessage());
+                    logSink.accept("Error: " + cause.getMessage());
                 } finally {
                     updateButtonState();
                     abortButton.setEnabled(false);
@@ -463,14 +730,8 @@ public class DynamicCalculationPanel extends JPanel {
     }
 
     // =========================================================================
-    // UI helpers
+    // Helpers
     // =========================================================================
-
-    private void updateUIState() {
-        updateButtonState();
-        parameterForm.revalidate();
-        parameterForm.repaint();
-    }
 
     private void updateButtonState() {
         String el  = editorText(elementsCombo);
@@ -480,149 +741,47 @@ public class DynamicCalculationPanel extends JPanel {
         runButton.setEnabled(systemValid && !buildingSession && activeWorker == null);
     }
 
-    private void updateSelectionModel(QuantityDescriptor.SelectionModel model) {
-        Property prop = (Property) propertyCombo.getSelectedItem();
-        if (prop != null) {
-            try {
-                org.ce.calculation.QuantityDescriptor q = org.ce.calculation.QuantityDescriptor.valueOf(prop.name());
-                model.setExclusive(q);
-            } catch (Exception ignored) {}
-        }
-    }
-
-    private JPanel createRangeRow(String label, Parameter start, Parameter end, Parameter step) {
-        JPanel row = new JPanel(new BorderLayout(0, 2));
-        row.setOpaque(false);
-        row.add(createLabel(label), BorderLayout.NORTH);
-
-        JPanel grid = new JPanel(new GridLayout(1, 3, 4, 0));
-        grid.setOpaque(false);
-        grid.add(createMiniField(start));
-        grid.add(createMiniField(end));
-        grid.add(createMiniField(step));
-
-        row.add(grid, BorderLayout.CENTER);
-        return row;
-    }
-
-    private JPanel createCompRangeRow(String label) {
-        JPanel row = new JPanel(new BorderLayout(0, 2));
-        row.setOpaque(false);
-        row.add(createLabel(label), BorderLayout.NORTH);
-
-        JSpinner sStart = (JSpinner) ParameterFieldFactory.createEditor(Parameter.X_START, null);
-        JSpinner sEnd   = (JSpinner) ParameterFieldFactory.createEditor(Parameter.X_END, null);
-        JSpinner sStep  = (JSpinner) ParameterFieldFactory.createEditor(Parameter.X_STEP, null);
-        compSpinners.put(label, new JSpinner[]{ sStart, sEnd, sStep });
-
-        JPanel grid = new JPanel(new GridLayout(1, 3, 4, 0));
-        grid.setOpaque(false);
-        grid.add(createCustomMiniField("Start", sStart));
-        grid.add(createCustomMiniField("End",   sEnd));
-        grid.add(createCustomMiniField("Step",  sStep));
-
-        row.add(grid, BorderLayout.CENTER);
-        return row;
-    }
-
-    private JPanel createCustomMiniField(String label, JSpinner spinner) {
+    private static JPanel miniField(String label, JSpinner spinner) {
         JPanel pnl = new JPanel(new BorderLayout(0, 1));
         pnl.setOpaque(false);
-        JLabel l = new JLabel(label);
-        l.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 8));
-        l.setForeground(new Color(0x888888));
-        l.setHorizontalAlignment(SwingConstants.CENTER);
+        JLabel l = new JLabel(label, SwingConstants.CENTER);
+        l.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
+        l.setForeground(DIM_FG);
         pnl.add(l, BorderLayout.NORTH);
         spinner.setMinimumSize(new Dimension(30, 22));
-        spinner.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
         spinner.setPreferredSize(new Dimension(1, 22));
         pnl.add(spinner, BorderLayout.CENTER);
         return pnl;
     }
 
-    private JPanel createMiniField(Parameter p) {
-        JSpinner spinner = (JSpinner) ParameterFieldFactory.createEditor(p, null);
-        parameterFields.put(p, spinner);
-        return createCustomMiniField(p.name.split(" ")[1], spinner);
-    }
-
-    private JPanel createMcsGroup() {
-        McsSuggester.Suggestion def = McsSuggester.defaultSuggestion();
-
-        JSpinner lSpinner     = (JSpinner) ParameterFieldFactory.createEditor(Parameter.MCS_L,      null);
-        JSpinner equilSpinner = (JSpinner) ParameterFieldFactory.createEditor(Parameter.MCS_NEQUIL, null);
-        JSpinner avgSpinner   = (JSpinner) ParameterFieldFactory.createEditor(Parameter.MCS_NAVG,   null);
-
-        lSpinner.setValue(def.L());
-        equilSpinner.setValue(def.nEquil());
-        avgSpinner.setValue(def.nAvg());
-
-        parameterFields.put(Parameter.MCS_L,      lSpinner);
-        parameterFields.put(Parameter.MCS_NEQUIL, equilSpinner);
-        parameterFields.put(Parameter.MCS_NAVG,   avgSpinner);
-
-        JLabel hintLabel = new JLabel(McsSuggester.hint(def.L()));
-        hintLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 9));
-        hintLabel.setForeground(new Color(0x888888));
-
-        // When L changes, update equil/avg suggestions
-        lSpinner.addChangeListener(e -> {
-            int L = (Integer) lSpinner.getValue();
-            McsSuggester.Suggestion s = McsSuggester.suggest(L);
-            equilSpinner.setValue(s.nEquil());
-            avgSpinner.setValue(s.nAvg());
-            hintLabel.setText(McsSuggester.hint(L));
-        });
-
-        JPanel outer = new JPanel(new GridBagLayout());
-        outer.setOpaque(false);
-        GridBagConstraints g = new GridBagConstraints();
-        g.fill    = GridBagConstraints.HORIZONTAL;
-        g.weightx = 1.0;
-        g.gridx   = 0;
-
-        g.gridy  = 0; g.insets = new Insets(0, 0, 2, 0);
-        outer.add(createLabel("MCS Parameters"), g);
-
-        // L / Equil / Avg in one row
-        JPanel row = new JPanel(new GridLayout(1, 3, 4, 0));
+    private static JPanel labeledRow(String label, JComponent field) {
+        JPanel row = new JPanel(new BorderLayout(6, 0));
         row.setOpaque(false);
-        row.add(createCustomMiniField("L",     lSpinner));
-        row.add(createCustomMiniField("Equil", equilSpinner));
-        row.add(createCustomMiniField("Avg",   avgSpinner));
-
-        g.gridy  = 1; g.insets = new Insets(0, 0, 3, 0);
-        outer.add(row, g);
-
-        g.gridy  = 2; g.insets = new Insets(0, 0, 0, 0);
-        outer.add(hintLabel, g);
-
-        return outer;
+        JLabel l = fieldLabel(label);
+        row.add(l, BorderLayout.WEST);
+        row.add(field, BorderLayout.CENTER);
+        return row;
     }
 
-    private JLabel createLabel(String text) {
+    private static JLabel fieldLabel(String text) {
         JLabel label = new JLabel(text);
-        label.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+        label.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 11));
         label.setForeground(LABEL_FG);
         return label;
     }
 
-    // =========================================================================
-    // Static helpers (mirrored from SessionBar)
-    // =========================================================================
+    private static JLabel sectionLabel(String text) {
+        JLabel l = new JLabel(text);
+        l.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
+        l.setForeground(DIM_FG);
+        return l;
+    }
 
     private static JComboBox<String> makeEditable(String... items) {
         JComboBox<String> cb = new JComboBox<>(items);
         cb.setEditable(true);
         cb.setPreferredSize(new Dimension(90, 24));
         return cb;
-    }
-
-    private static JLabel sectionLabel(String text) {
-        JLabel l = new JLabel(text);
-        l.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 10));
-        l.setForeground(new Color(0x858585));
-        return l;
     }
 
     private static javax.swing.text.Document editorDoc(JComboBox<String> cb) {
@@ -638,11 +797,7 @@ public class DynamicCalculationPanel extends JPanel {
         if (!tf.getText().equals(text)) tf.setText(text);
     }
 
-    // =========================================================================
-    // Status dot
-    // =========================================================================
-
-    private static final class DotIcon implements javax.swing.Icon {
+    private static final class DotIcon implements Icon {
         private Color color;
         DotIcon(Color c) { this.color = c; }
         void setColor(Color c) { this.color = c; }

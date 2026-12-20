@@ -3,7 +3,6 @@ package org.ce;
 import org.ce.model.storage.DataStore;
 import org.ce.model.storage.Workspace;
 import org.ce.calculation.workflow.CalculationService;
-import org.ce.calculation.workflow.CECManagementWorkflow;
 import org.ce.calculation.workflow.thermo.ThermodynamicWorkflow;
 import org.ce.model.ModelSession;
 
@@ -20,7 +19,6 @@ public class ExpMcsContext {
 
     private final Workspace workspace;
     private final DataStore.HamiltonianStore hamiltonianStore;
-    private final CECManagementWorkflow cecWorkflow;
     private final CalculationService calculationService;
     private Consumer<String> logSink = System.out::println;
     private Runnable logClearer = null;
@@ -38,7 +36,6 @@ public class ExpMcsContext {
     public ExpMcsContext(Workspace workspace) {
         this.workspace = workspace;
         this.hamiltonianStore = new DataStore.HamiltonianStore(workspace);
-        this.cecWorkflow = new CECManagementWorkflow(hamiltonianStore);
 
         ThermodynamicWorkflow thermoWorkflow = new ThermodynamicWorkflow();
         this.calculationService = new CalculationService(new ModelSession.Builder(hamiltonianStore), thermoWorkflow);
@@ -54,10 +51,6 @@ public class ExpMcsContext {
 
     public DataStore.HamiltonianStore getHamiltonianStore() {
         return hamiltonianStore;
-    }
-
-    public CECManagementWorkflow getCecWorkflow() {
-        return cecWorkflow;
     }
 
     public CalculationService getCalculationService() {

@@ -1,6 +1,6 @@
 # API Reference
 
-Calling the CE Thermodynamics Workbench from your own code.
+Calling the expMCS (Enhanced Lattice Monte Carlo Workbench) from your own code.
 
 Two interfaces, same engine underneath:
 
@@ -33,8 +33,7 @@ Incomplete coverage is likewise rejected.
 **ECIs must already be in the CVCF basis, in J/mol.** No basis transformation or
 unit conversion is performed. Each term is evaluated as `a + b·T`.
 
-**Check `converged`.** The CVM minimizer can hit its iteration limit and still
-return plausible-looking numbers.
+**Engine support.** `expMCS` supports the **`MCS`** (Monte Carlo Simulation) engine only (`EngineConfig.MCS`). Deterministic CVM equilibrium solving is not included in `expMCS`; passing `"engine":"CVM"` is rejected with `INVALID_SYSTEM`.
 
 ---
 
@@ -43,29 +42,30 @@ return plausible-looking numbers.
 `CalculationService.calculate` / `calculateScan` are the public entry points.
 
 ```java
-CEWorkbenchContext ctx = new CEWorkbenchContext();
+ExpMcsContext ctx = new ExpMcsContext();
 CalculationService service = ctx.getCalculationService();
 
 // Build the session once per (elements, structure, model, engine) identity.
 ModelSpecifications specs =
-        new ModelSpecifications("Nb-Ti", "BCC_A2", "T", EngineConfig.CVM);
+        new ModelSpecifications("Nb-Ti", "BCC_A2", "T", EngineConfig.MCS);
 ModelSession session = service.getOrBuildSession(specs, null);
 
 // Single point — Nb derived as 1 - 0.5.
 ThermodynamicResult r = service.calculate(
         session,
         new Conditions(1000.0, Map.of("Ti", 0.5)),
-        Property.GIBBS_ENERGY,
+        Property.ENTHALPY,
+        new CalculationService.McsParams(8, 1000, 2000),
         null, null);
 
-System.out.println(r.gibbsEnergy);   // -3480.5209063901
-if (Boolean.FALSE.equals(r.converged)) { /* do not trust r */ }
+System.out.println(r.enthalpy);
 
 // Temperature scan.
 List<ThermodynamicResult> scan = service.calculateScan(
         session,
         new ConditionsScan(new Range(800, 1200, 100), Map.of("Ti", Range.fixed(0.5))),
-        Property.GIBBS_ENERGY,
+        Property.ENTHALPY,
+        new CalculationService.McsParams(8, 1000, 2000),
         null, null);
 ```
 
@@ -112,7 +112,7 @@ Diagnostics go to **stderr**, so stdout is always machine-parseable.
 
 ```bash
 ./gradlew installDist                                    # once — builds the launcher
-build/install/CEWorkbench/bin/CEWorkbench api < request.json
+build/install/expMCS/bin/expMCS api < request.json
 ```
 
 Exit code is 0 on success, 1 on error. A JSON error object is written either
@@ -124,12 +124,14 @@ way, so the reason is always readable.
 ### Discovering what a system expects
 
 ```json
-{"describe": {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"CVM"}}
+{"describe": {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"MCS"}}
 ```
 ```json
-{"ok":true, "supported":true, "ncf":4,
+{"ok":true,
+ "system":{"elements":["Nb","Ti"],"structure":"BCC_A2","model":"T","engine":"MCS"},
+ "supported":true, "ncf":4,
  "expectedEciNames":["v4AB","v3AB","v22AB","v21AB"],
- "calculations":["GIBBS_ENERGY","ENTHALPY","ENTROPY"],
+ "calculations":["ENTHALPY","HEAT_CAPACITY","GIBBS_ENERGY","ENTROPY","CORRELATION_FUNCTIONS"],
  "notImplemented":["PHASE_EQUILIBRIUM"]}
 ```
 
@@ -140,8 +142,8 @@ supplying names that don't match the basis.
 
 ```json
 {
-  "system":      {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"CVM"},
-  "calculation": "GIBBS_ENERGY",
+  "system":      {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"MCS"},
+  "calculation": "ENTHALPY",
   "conditions":  {"temperature":1000, "composition":{"Ti":0.5}}
 }
 ```
@@ -178,16 +180,13 @@ Accepted spellings per term: canonical `v…`, the `e…` alias, the published
 
 ```json
 {"ok": true,
- "system": {"elements":["Nb","Ti"],"structure":"BCC_A2","model":"T","engine":"CVM"},
+ "system": {"elements":["Nb","Ti"],"structure":"BCC_A2","model":"T","engine":"MCS"},
  "hamiltonianSource": "inline",
- "calculation": "GIBBS_ENERGY",
+ "calculation": "ENTHALPY",
  "points": [{
    "temperature": 1000.0,
-   "converged": true,
    "composition": {"Nb":0.5, "Ti":0.5},
-   "gibbsEnergy": -3480.5209063901,
    "enthalpy": 2214.3770000563,
-   "entropy": 5.6948979064,
    "correlationFunctions": {"v4AB":0.0536, "v3AB":0.0, "v22AB":0.2392, "v21AB":0.2353},
    "sro": { "1NN": {...}, "2NN": {...} }
  }]}
@@ -241,9 +240,9 @@ All species pairs are reported, like-pairs included.
 ```python
 import json, os, subprocess
 
-CEW_HOME = os.path.abspath("build/install/CEWorkbench")
+CEW_HOME = os.path.abspath("build/install/expMCS")
 EXE = os.path.join(CEW_HOME, "bin",
-                   "CEWorkbench.bat" if os.name == "nt" else "CEWorkbench")
+                   "expMCS.bat" if os.name == "nt" else "expMCS")
 
 def call(request):
     p = subprocess.run([EXE, "api"], input=json.dumps(request),
@@ -255,11 +254,11 @@ def call(request):
 
 # Ask which ECIs this system needs
 names = call({"describe": {"elements":"Nb-Ti","structure":"BCC_A2",
-                           "model":"T","engine":"CVM"}})["expectedEciNames"]
+                           "model":"T","engine":"MCS"}})["expectedEciNames"]
 
 # Compute with your own ECIs (CVCF basis, J/mol)
 resp = call({
-    "system":      {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"CVM"},
+    "system":      {"elements":"Nb-Ti","structure":"BCC_A2","model":"T","engine":"MCS"},
     "hamiltonian": {"basis":"CVCF","units":"J/mol","cecTerms":[
                         {"name":"e4AB","a":0.0},    {"name":"e3AB","a":0.0},
                         {"name":"e22AB","a":3120.0},{"name":"e21AB","a":6240.0}]},
@@ -285,7 +284,7 @@ element); `ternary_grid` sweeps the full 2-D composition triangle directly,
 in-process, reusing the session cache — no per-point subprocess overhead.
 
 ```json
-{"system":      {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system":      {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "GIBBS_ENERGY",
  "temperature": 1273,
  "n": 20}
@@ -303,7 +302,7 @@ triangle — the data behind Fig. 24 of that paper. Requires a `"pair"` field:
 a 2-element array naming the two elements (both must be in `system.elements`):
 
 ```json
-{"system":      {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system":      {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "SRO",
  "pair":        ["Nb","Ti"],
  "temperature": 1273,
@@ -325,7 +324,7 @@ SRO request, rather than a `NaN` value.
 
 ```json
 {"ok": true,
- "elements": ["Nb","Ti","V"], "structure":"BCC_A2", "model":"T", "engine":"CVM",
+ "elements": ["Nb","Ti","V"], "structure":"BCC_A2", "model":"T", "engine":"MCS",
  "temperature": 1273.0, "calculation": "GIBBS_ENERGY", "skipped": 0,
  "points": [
    {"Nb":1.0, "Ti":0.0, "V":0.0, "value":0.0, "region": "CORNER"},
@@ -367,7 +366,7 @@ ternary contour, matching the GUI's ternary panel) and return it embedded as
 base64 — no shared filesystem between caller and server required:
 
 ```json
-{"system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 20, "render": true}
 ```
 
@@ -386,7 +385,7 @@ of `"image"` — a broken Python environment never blocks the physics.
 
 ```python
 resp = call_ternary_grid({  # same call() pattern as above, subcommand "ternary_grid"
-    "system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"CVM"},
+    "system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
     "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 30, "render": True,
 })
 if "image" in resp:
@@ -417,7 +416,7 @@ deliberate: the caller doesn't have to know or choose which slot ordering to
 ask for.
 
 ```json
-{"system":      {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system":      {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "GIBBS_ENERGY",
  "temperature": 1273,
  "n": 50}
@@ -434,7 +433,7 @@ parameter for one unlike species pair, requiring a `"pair"` field (both
 elements must be in `system.elements`):
 
 ```json
-{"system":      {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system":      {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "SRO",
  "pair":        ["Nb","Ti"],
  "temperature": 1273,
@@ -453,7 +452,7 @@ entries**, one per slot ordering, each with its own `points`/`skipped`
 
 ```json
 {"ok": true,
- "structure": "BCC_A2", "model": "T", "engine": "CVM",
+ "structure": "BCC_A2", "model": "T", "engine": "MCS",
  "temperature": 1273.0, "calculation": "GIBBS_ENERGY",
  "results": [
    {"slotOrder": "Nb-Ti-V-Zr",
@@ -499,7 +498,7 @@ and return each as embedded base64 PNG — **one image per result entry**,
 not one top-level image:
 
 ```json
-{"system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"CVM"},
+{"system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
  "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 50, "render": true}
 ```
 
@@ -523,7 +522,7 @@ request or the other result.
 
 ```python
 resp = call_quaternary_square({  # same call() pattern as above, subcommand "quaternary_square"
-    "system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"CVM"},
+    "system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
     "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 50, "render": True,
 })
 import base64

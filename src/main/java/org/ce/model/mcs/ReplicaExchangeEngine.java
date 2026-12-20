@@ -24,20 +24,39 @@ import java.util.function.Consumer;
  */
 public final class ReplicaExchangeEngine {
 
+    public enum SwapCriterion {
+        /**
+         * Exact detailed-balance criterion for temperature-dependent Hamiltonians:
+         * {@code Δ = β_k (E_k(σ_{k+1}) - E_k(σ_k)) + β_{k+1} (E_{k+1}(σ_k) - E_{k+1}(σ_{k+1}))}.
+         */
+        EXACT_T_DEPENDENT,
+        /**
+         * Static-Hamiltonian parallel-tempering approximation (for ablation/bias studies):
+         * {@code Δ = (β_k - β_{k+1}) (E_{k+1}(σ_{k+1}) - E_k(σ_k))}.
+         */
+        NAIVE_STATIC
+    }
+
     public record RemcResult(
             List<McSimulationEngine.SimulationOutput> replicas,
             double swapAcceptanceRate) {}
 
     private final MCSGeometry geo;
     private final double R;
+    private final SwapCriterion swapCriterion;
 
     public ReplicaExchangeEngine(MCSGeometry geo) {
-        this(geo, PhysicsConstants.R_GAS);
+        this(geo, PhysicsConstants.R_GAS, SwapCriterion.EXACT_T_DEPENDENT);
     }
 
     public ReplicaExchangeEngine(MCSGeometry geo, double R) {
+        this(geo, R, SwapCriterion.EXACT_T_DEPENDENT);
+    }
+
+    public ReplicaExchangeEngine(MCSGeometry geo, double R, SwapCriterion swapCriterion) {
         this.geo = geo;
         this.R = R;
+        this.swapCriterion = swapCriterion != null ? swapCriterion : SwapCriterion.EXACT_T_DEPENDENT;
     }
 
     public RemcResult run(
@@ -79,11 +98,13 @@ public final class ReplicaExchangeEngine {
         MCSRunner[] runners = new MCSRunner[M];
         LocalEnergyModel[] models = new LocalEnergyModel[M];
         LatticeConfig[] configs = new LatticeConfig[M];
+        double[] currentE = new double[M];
         for (int k = 0; k < M; k++) {
             runners[k] = MCSRunner.forTemperature(geo, session, sortedT[k], null);
             models[k] = runners[k].energyModel();
             configs[k] = new LatticeConfig(N, K);
             configs[k].randomise(composition, new Random(rng.nextLong()));
+            currentE[k] = models[k].totalEnergy(configs[k]);
         }
 
         // Accumulators for averaging rounds
@@ -113,6 +134,7 @@ public final class ReplicaExchangeEngine {
                 double invRT = 1.0 / (R * sortedT[k]);
                 LatticeConfig cfg = configs[k];
                 LocalEnergyModel em = models[k];
+                double eLoc = currentE[k];
                 for (int s = 0; s < sweepsPerExchange; s++) {
                     for (int m = 0; m < N; m++) {
                         int i = localRng.nextInt(N);
@@ -124,27 +146,43 @@ public final class ReplicaExchangeEngine {
                         if (dE <= 0.0 || localRng.nextDouble() < Math.exp(-dE * invRT)) {
                             cfg.setOccupation(i, occJ);
                             cfg.setOccupation(j, occI);
+                            eLoc += dE;
                             if (roundIdx >= nEquilRounds) moveAccepted[k]++;
                         }
                     }
                 }
+                currentE[k] = eLoc;
             });
 
             // Alternate even/odd adjacent replica swap attempts
             int parity = round & 1;
             for (int k = parity; k + 1 < M; k += 2) {
                 swapAttempts++;
-                double eKK = models[k].totalEnergy(configs[k]);
-                double eKK1 = models[k].totalEnergy(configs[k + 1]);
-                double eK1K = models[k + 1].totalEnergy(configs[k]);
-                double eK1K1 = models[k + 1].totalEnergy(configs[k + 1]);
+                double eKK = currentE[k];
+                double eK1K1 = currentE[k + 1];
                 double betaK = 1.0 / (R * sortedT[k]);
                 double betaK1 = 1.0 / (R * sortedT[k + 1]);
-                double delta = betaK * (eKK1 - eKK) + betaK1 * (eK1K - eK1K1);
+                double delta;
+                double eKK1 = Double.NaN;
+                double eK1K = Double.NaN;
+                if (swapCriterion == SwapCriterion.EXACT_T_DEPENDENT) {
+                    eKK1 = models[k].totalEnergy(configs[k + 1]);
+                    eK1K = models[k + 1].totalEnergy(configs[k]);
+                    delta = betaK * (eKK1 - eKK) + betaK1 * (eK1K - eK1K1);
+                } else {
+                    delta = (betaK - betaK1) * (eK1K1 - eKK);
+                }
                 if (delta <= 0.0 || rng.nextDouble() < Math.exp(-delta)) {
                     LatticeConfig tmp = configs[k];
                     configs[k] = configs[k + 1];
                     configs[k + 1] = tmp;
+                    if (swapCriterion == SwapCriterion.EXACT_T_DEPENDENT) {
+                        currentE[k] = eKK1;
+                        currentE[k + 1] = eK1K;
+                    } else {
+                        currentE[k] = models[k].totalEnergy(configs[k]);
+                        currentE[k + 1] = models[k + 1].totalEnergy(configs[k + 1]);
+                    }
                     swapAccepted++;
                 }
             }
@@ -152,7 +190,7 @@ public final class ReplicaExchangeEngine {
             if (round >= nEquilRounds) {
                 int avgIdx = round - nEquilRounds;
                 for (int k = 0; k < M; k++) {
-                    double e = models[k].totalEnergy(configs[k]);
+                    double e = currentE[k];
                     seriesE[k][avgIdx] = e;
                     seriesH[k][avgIdx] = e;
                     sumE[k] += e;

@@ -150,7 +150,7 @@ public final class ApiCommand {
                 + "Full docs: API.md in the repo root.");
 
         ObjectNode describeExample = out.putObject("describeExample");
-        describeExample.put("describe", "{\"elements\":\"Nb-Ti\",\"structure\":\"BCC_A2\",\"model\":\"T\",\"engine\":\"CVM\"}");
+        describeExample.put("describe", "{\"elements\":\"Nb-Ti\",\"structure\":\"BCC_A2\",\"model\":\"T\",\"engine\":\"MCS\"}");
         describeExample.put("returns", "supported, expectedEciNames, calculations available for this system/engine");
 
         ObjectNode calcExample = out.putObject("calculateExample");
@@ -159,7 +159,7 @@ public final class ApiCommand {
         calcSys.put("elements", "Nb-Ti");
         calcSys.put("structure", "BCC_A2");
         calcSys.put("model", "T");
-        calcSys.put("engine", "CVM");
+        calcSys.put("engine", "MCS");
         calcReq.put("calculation", "GIBBS_ENERGY");
         ObjectNode calcCond = calcReq.putObject("conditions");
         calcCond.put("temperature", 1000);
@@ -603,12 +603,13 @@ public final class ApiCommand {
                         "system.model must be the bare model name (e.g. 'T'), not '" + model
                         + "'. The _CVCF suffix is applied internally to the stored Hamiltonian ID.");
 
-            String engineStr = s.hasNonNull("engine") ? s.get("engine").asText().trim() : "CVM";
+            String engineStr = s.hasNonNull("engine") ? s.get("engine").asText().trim() : "MCS";
             EngineConfig engine;
             try {
                 engine = EngineConfig.valueOf(engineStr.toUpperCase());
             } catch (IllegalArgumentException e) {
-                throw new ApiError("INVALID_SYSTEM", "system.engine must be 'CVM' or 'MCS', got '" + engineStr + "'.");
+                throw new ApiError("INVALID_SYSTEM",
+                        "system.engine must be 'MCS' (CVM is not supported in expMCS), got '" + engineStr + "'.");
             }
 
             SystemId id = new SystemId(elements, structure, model);

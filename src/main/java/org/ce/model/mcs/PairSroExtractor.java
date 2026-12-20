@@ -1,7 +1,10 @@
 package org.ce.model.mcs;
 
 import org.ce.model.ThermodynamicResult.PairSro;
+import org.ce.model.ThermodynamicResult.TetrahedronSro;
+import org.ce.model.cluster.CMatrixPipeline;
 import org.ce.model.cluster.ClusterPrimitives.Vector3D;
+import org.ce.model.cluster.CvCfBasis;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -87,7 +90,60 @@ public final class PairSroExtractor implements ObservableExtractor {
                 clusters.put(c, ClusterAnalyzer.analyze1nnClusters(geo, finalConfig, c));
             }
         }
-        return new StructuralObservables(out, null, b2Lro, clusters);
+        Map<String, TetrahedronSro> multipointSro = (cvcf != null && avgCFs != null)
+                ? extractMultipointSro(cvcf, avgCFs, x) : null;
+        return new StructuralObservables(out, multipointSro, b2Lro, clusters);
+    }
+
+    /**
+     * Computes exact ensemble-averaged multipoint (triangle and tetrahedron) occupation
+     * probabilities and normalized SRO {@code α = 1 - p / p_rand} directly from the
+     * transformed CVCF C-matrix ({@link CvCfBasis#cvcfCMatrixData}), avoiding the pitfall
+     * of treating signed {@code diff}-type correlation functions as probabilities
+     * (Goff et al., Phys. Rev. B 104, 054109, 2021; Jindal &amp; Lele, Calphad 89, 2025, Eq. 41).
+     */
+    public static Map<String, TetrahedronSro> extractMultipointSro(
+            CvCfBasis cvcf, double[] avgCFs, double[] x) {
+        CMatrixPipeline.CMatrixData cm = cvcf != null ? cvcf.cvcfCMatrixData : null;
+        if (cm == null || cm.cvConfigs == null || cm.cmat == null || cm.cmat.isEmpty()) return null;
+        int ncf = cvcf.numNonPointCfs;
+        if (avgCFs == null || avgCFs.length < ncf || x == null || x.length != cvcf.numComponents) return null;
+
+        double[] vFull = CMatrixPipeline.buildFullCVCFVector(avgCFs, x, ncf);
+        double[][] firstBlock = cm.cmat.get(0).isEmpty() ? null : cm.cmat.get(0).get(0);
+        if (firstBlock == null || firstBlock.length == 0 || firstBlock[0].length != vFull.length) return null;
+
+        int tcdis = cm.cmat.size();
+        int[] lc = new int[tcdis];
+        for (int t = 0; t < tcdis; t++) lc[t] = cm.cmat.get(t).size();
+        double[][][] cv = CMatrixPipeline.evaluateCVs(vFull, cm.cmat, cm.lcv, tcdis, lc);
+
+        Map<String, TetrahedronSro> out = new LinkedHashMap<>();
+        StringBuilder sb = new StringBuilder();
+        for (int t = 0; t < tcdis; t++) {
+            for (int j = 0; j < lc[t]; j++) {
+                int[][] cfgs = cm.cvConfigs.get(t).get(j);
+                for (int v = 0; v < cm.lcv[t][j]; v++) {
+                    int[] species = cfgs[v];
+                    if (species.length < 3) continue; // pairs are already in pairSro
+                    double ref = 1.0;
+                    sb.setLength(0);
+                    sb.append('t').append(t);
+                    if (lc[t] > 1) sb.append('g').append(j);
+                    sb.append('_');
+                    for (int s : species) {
+                        ref *= x[s];
+                        sb.append((char) ('A' + s));
+                    }
+                    if (ref <= 0.0) continue;
+                    double p = cv[t][j][v];
+                    double alpha = 1.0 - (p / ref);
+                    String label = sb.toString();
+                    out.put(label, new TetrahedronSro(label, p, ref, alpha));
+                }
+            }
+        }
+        return out.isEmpty() ? null : out;
     }
 
     static double minImageDistSq(MCSGeometry geo, Embeddings.Embedding emb) {

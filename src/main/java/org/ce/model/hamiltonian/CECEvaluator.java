@@ -15,14 +15,41 @@ public class CECEvaluator {
 
     private static final Logger LOG = Logger.getLogger(CECEvaluator.class.getName());
 
+    /** Policy for handling non-zero temperature coefficients ({@code b}) in {@code a + b*T}. */
+    public enum TempTermPolicy {
+        /** Evaluate {@code a + b*T} and warn when {@code |b*T| > |a|} or {@code T > 3000 K}. */
+        ALLOW_LINEAR,
+        /** Reject any Hamiltonian containing {@code b != 0}. */
+        STRICT_STATIC,
+        /** Evaluate constant enthalpy coefficients {@code a} only (ignore {@code b}). */
+        STATIC_A_ONLY
+    }
+
+    private static final double HIGH_T_WARN_K = 3000.0;
+
+    private static TempTermPolicy defaultTempTermPolicy() {
+        String prop = System.getProperty("expmcs.tempEciPolicy");
+        if (prop == null || prop.isBlank()) return TempTermPolicy.ALLOW_LINEAR;
+        return TempTermPolicy.valueOf(prop.trim().toUpperCase(java.util.Locale.ROOT));
+    }
+
     public static double[] evaluate(CECEntry cec, double temperature, ClusterBasisTransform basis, String label) {
-        return evaluate(cec, temperature, basis, label, null);
+        return evaluate(cec, temperature, basis, label, null, defaultTempTermPolicy());
     }
 
     /**
      * Evaluates ECI at a given temperature and maps them to the basis.
      */
     public static double[] evaluate(CECEntry cec, double temperature, ClusterBasisTransform basis, String label, java.util.function.Consumer<String> sink) {
+        return evaluate(cec, temperature, basis, label, sink, defaultTempTermPolicy());
+    }
+
+    /**
+     * Evaluates ECI at a given temperature using the explicit {@link TempTermPolicy}.
+     */
+    public static double[] evaluate(CECEntry cec, double temperature, ClusterBasisTransform basis, String label,
+                                    java.util.function.Consumer<String> sink, TempTermPolicy policy) {
+        TempTermPolicy activePolicy = policy != null ? policy : TempTermPolicy.ALLOW_LINEAR;
         int ncf = basis.numNonPointCfs();
         double[] eci = new double[ncf];
         boolean[] mapped = new boolean[ncf];
@@ -40,16 +67,32 @@ public class CECEvaluator {
 
         // 2. Evaluate and map CEC terms into the ECI vector
         int loadCount = 0;
+        int bDominatedCount = 0;
+        boolean hasMappedB = false;
         java.util.List<String> unmatchedCecs = new java.util.ArrayList<>();
         
         for (CECEntry.CECTerm term : cec.cecTerms) {
             String termName = term.name;
             if (termName == null) continue;
 
+            if (activePolicy == TempTermPolicy.STRICT_STATIC && term.b != 0.0) {
+                throw new IllegalArgumentException(String.format(
+                        "[%s] STRICT_STATIC rejected temperature-dependent CEC term '%s' (b=%g)",
+                        label, termName, term.b));
+            }
+
             Integer idx = resolveIndex(termName, lookup, basis.cfNames().size());
 
             if (idx != null && idx >= 0 && idx < ncf) {
-                double val = term.a + term.b * temperature;
+                double val = (activePolicy == TempTermPolicy.STATIC_A_ONLY)
+                        ? term.a
+                        : term.a + term.b * temperature;
+                if (activePolicy == TempTermPolicy.ALLOW_LINEAR && term.b != 0.0) {
+                    hasMappedB = true;
+                    if (Math.abs(term.b * temperature) > Math.abs(term.a)) {
+                        bDominatedCount++;
+                    }
+                }
                 eci[idx] = val;
                 mapped[idx] = true;
                 loadCount++;
@@ -59,6 +102,16 @@ public class CECEvaluator {
             } else {
                 unmatchedCecs.add(termName);
             }
+        }
+
+        if (activePolicy == TempTermPolicy.ALLOW_LINEAR && hasMappedB
+                && (bDominatedCount > 0 || temperature > HIGH_T_WARN_K)) {
+            String warn = String.format(
+                    "[%s-WARNING] Temperature-dependent CEC (b != 0) evaluated at T=%.1f K (%d term(s) with |b*T| > |a|); "
+                            + "linear extrapolation may distort high-T sampling and thermodynamic integration (van de Walle & Ceder 2002; Kaptay 2014).",
+                    label, temperature, bDominatedCount);
+            LOG.warning(warn);
+            if (sink != null) sink.accept("  " + warn);
         }
 
         // 3. Quality Report

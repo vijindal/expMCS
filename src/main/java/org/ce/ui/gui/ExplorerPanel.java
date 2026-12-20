@@ -26,12 +26,13 @@ public class ExplorerPanel extends JPanel {
     private static final String[] TITLES = {
         "DATA PREPARATION",
         "HAMILTONIAN  /  ECI",
-        "THERMODYNAMICS",
+        "MCS SIMULATION",
+        "SEMI-GRAND MC  (\u0394\u03BC)",
         "TERNARY SECTION",
         "QUATERNARY SQUARE",
     };
 
-    private static final String[] CARDS = { "DataPrep", "Hamiltonian", "Thermodynamics", "Ternary", "Square" };
+    private static final String[] CARDS = { "DataPrep", "Hamiltonian", "MCS", "SemiGrand", "Ternary", "Square" };
 
     private final CardLayout cardLayout = new CardLayout();
     private final JPanel     cardPanel  = new JPanel(cardLayout);

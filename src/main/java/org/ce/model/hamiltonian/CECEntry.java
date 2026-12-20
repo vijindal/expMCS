@@ -48,6 +48,17 @@ public class CECEntry {
     public int ncf;
 
     /**
+     * Returns {@code true} if any term has a non-zero temperature coefficient ({@code b != 0}).
+     */
+    public boolean hasTemperatureDependentTerms() {
+        if (cecTerms == null) return false;
+        for (CECTerm t : cecTerms) {
+            if (t != null && t.b != 0.0) return true;
+        }
+        return false;
+    }
+
+    /**
      * Represents one Cluster Expansion coefficient term in the CEC database.
      *
      * Energy coefficient is temperature dependent:

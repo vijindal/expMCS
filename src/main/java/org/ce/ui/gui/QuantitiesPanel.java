@@ -5,18 +5,19 @@ import org.ce.calculation.QuantityDescriptor;
 import javax.swing.*;
 import java.awt.*;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * Compact checkbox strip for thermodynamic quantity selection.
  *
- * <p>Embedded at the top of each calculation-mode parameter card (Single Point,
- * Line Scan, Map Scan). All panels share the same {@link QuantityDescriptor.SelectionModel}
- * instance so that quantity choices are preserved when switching modes.</p>
+ * <p>Embedded inside the MCS simulation panel and shared with {@link OutputPanel}
+ * via {@link QuantityDescriptor.SelectionModel} so toggling quantities repaints
+ * scan charts immediately.</p>
  *
- * <p>Engine-aware disabling: S (entropy) is CVM-only and is disabled when the
- * active session uses MCS. Cp and σH are MCS-only and are disabled when the
- * active session uses CVM (or when no session is active).</p>
+ * <p>In {@code expMCS}, {@code H}, {@code Cp}, and {@code σH} are produced on every
+ * MCS run, while {@code G} and {@code S} are produced via Thermodynamic Integration
+ * on constant-composition temperature scans.</p>
  */
 public class QuantitiesPanel extends JPanel {
 
@@ -31,8 +32,8 @@ public class QuantitiesPanel extends JPanel {
         setLayout(new BorderLayout(0, 4));
 
         // Section title
-        JLabel title = new JLabel("QUANTITIES");
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 9f));
+        JLabel title = new JLabel("PLOT QUANTITIES");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 10f));
         title.setForeground(new Color(0x858585));
         add(title, BorderLayout.NORTH);
 
@@ -46,45 +47,29 @@ public class QuantitiesPanel extends JPanel {
             cb.setOpaque(false);
             cb.setForeground(new Color(0xD4D4D4));
             cb.setFont(cb.getFont().deriveFont(11f));
-            cb.setToolTipText(q.displayName + "  (" + q.unit + ")");
+            String tiHint = (q == QuantityDescriptor.GIBBS_ENERGY || q == QuantityDescriptor.ENTROPY)
+                    ? " (via T-scan TI)" : "";
+            cb.setToolTipText(q.displayName + " (" + q.unit + ")" + tiHint);
             cb.addActionListener(e -> selectionModel.set(q, cb.isSelected()));
             checkboxes.put(q, cb);
             grid.add(cb);
         }
         add(grid, BorderLayout.CENTER);
 
-        // Wire session listener for engine-aware disabling
-        context.addSessionListener(session -> updateCheckboxStates(false));
-
-        // Initial state — MCS mode
-        updateCheckboxStates(false);
-
         // Sync checkboxes when selection model changes externally
         selectionModel.addChangeListener(this::syncFromModel);
     }
 
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    private void updateCheckboxStates(boolean isCvm) {
-        for (QuantityDescriptor q : QuantityDescriptor.values()) {
+    /** Enables or disables TI-derived quantities (G, S) depending on whether a T-scan is active. */
+    public void setTiAvailable(boolean tiAvailable) {
+        for (QuantityDescriptor q : List.of(QuantityDescriptor.GIBBS_ENERGY, QuantityDescriptor.ENTROPY)) {
             JCheckBox cb = checkboxes.get(q);
-            boolean enabled = isCompatible(q, isCvm);
-            cb.setEnabled(enabled);
-            if (!enabled) {
-                selectionModel.set(q, false);
-                cb.setSelected(false);
+            if (cb != null) {
+                cb.setEnabled(true); // keep selectable, update tooltip hint
+                cb.setToolTipText(q.displayName + " (" + q.unit + ")"
+                        + (tiAvailable ? " — computed by TI" : " — requires T-scan (TI)"));
             }
         }
-    }
-
-    /** Returns true when quantity {@code q} is compatible with the current engine. */
-    private static boolean isCompatible(QuantityDescriptor q, boolean isCvm) {
-        if (q == QuantityDescriptor.ENTROPY && !isCvm) return false;      // S: CVM only
-        if (q == QuantityDescriptor.HEAT_CAPACITY && isCvm) return false; // Cp: MCS only
-        if (q == QuantityDescriptor.STD_ENTHALPY  && isCvm) return false; // σH: MCS only
-        return true;
     }
 
     /** Syncs checkbox ticks from the model (e.g. after external programmatic change). */

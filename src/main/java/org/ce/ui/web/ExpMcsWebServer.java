@@ -1,0 +1,713 @@
+package org.ce.ui.web;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.ce.ExpMcsContext;
+import org.ce.calculation.CalculationDescriptor.Property;
+import org.ce.calculation.workflow.QuaternarySquareScan;
+import org.ce.calculation.workflow.TernaryGridScan;
+import org.ce.calculation.workflow.thermo.ThermodynamicIntegrator;
+import org.ce.calculation.workflow.thermo.TimeSeriesAnalyzer;
+import org.ce.model.ModelSession;
+import org.ce.model.ModelSession.EngineConfig;
+import org.ce.model.PhysicsConstants;
+import org.ce.model.ThermodynamicResult;
+import org.ce.model.cluster.ClusterPrimitives.Vector3D;
+import org.ce.model.hamiltonian.CECEntry;
+import org.ce.model.hamiltonian.CECEvaluator;
+import org.ce.model.mcs.ClusterAnalyzer;
+import org.ce.model.mcs.DiffuseScatteringCalculator;
+import org.ce.model.mcs.LatticeConfig;
+import org.ce.model.mcs.MCSGeometry;
+import org.ce.model.mcs.MCSRunner;
+import org.ce.model.mcs.McSimulationEngine;
+import org.ce.model.mcs.MetropolisMC.MCResult;
+import org.ce.model.mcs.PairInteractionModel;
+import org.ce.model.mcs.PairSroExtractor;
+import org.ce.model.mcs.ReplicaExchangeEngine;
+import org.ce.model.mcs.ReplicaExchangeEngine.SwapCriterion;
+import org.ce.model.mcs.SemiGrandCanonicalEngine;
+import org.ce.model.mcs.SupercellSnapshotExporter;
+import org.ce.model.storage.Workspace.SystemId;
+
+import java.awt.Desktop;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.Executors;
+import java.util.stream.Stream;
+
+/**
+ * Lightweight local HTTP/JSON server powering the minimal visual companion UI
+ * ({@code src/main/resources/web/}). Uses JDK built-in {@link HttpServer} and
+ * Jackson — zero extra Java dependencies and zero Node.js build step.
+ *
+ * <p>Run via {@code ./gradlew runWeb} (pass {@code --args="--port 9000 --no-open"}
+ * for headless/custom-port usage).</p>
+ */
+public final class ExpMcsWebServer {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Map<String, double[]> NEUTRON_B = Map.ofEntries(
+            Map.entry("Al", new double[]{3.449}),
+            Map.entry("Ti", new double[]{-3.438}),
+            Map.entry("V", new double[]{-0.3824}),
+            Map.entry("Nb", new double[]{7.054}),
+            Map.entry("Zr", new double[]{7.16}),
+            Map.entry("Mo", new double[]{6.715}),
+            Map.entry("Ta", new double[]{6.91}),
+            Map.entry("Cr", new double[]{3.635})
+    );
+    private static final Map<String, Double> XRAY_Z = Map.ofEntries(
+            Map.entry("Al", 13.0), Map.entry("Ti", 22.0), Map.entry("V", 23.0),
+            Map.entry("Cr", 24.0), Map.entry("Zr", 40.0), Map.entry("Nb", 41.0),
+            Map.entry("Mo", 42.0), Map.entry("Ta", 73.0)
+    );
+
+    private final ExpMcsContext ctx;
+    private final HttpServer server;
+
+    public ExpMcsWebServer(int port) throws IOException {
+        this.ctx = new ExpMcsContext();
+        this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        this.server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+
+        server.createContext("/", ex -> handleStatic(ex, "/web/index.html", "text/html; charset=utf-8"));
+        server.createContext("/index.html", ex -> handleStatic(ex, "/web/index.html", "text/html; charset=utf-8"));
+        server.createContext("/style.css", ex -> handleStatic(ex, "/web/style.css", "text/css; charset=utf-8"));
+        server.createContext("/app.js", ex -> handleStatic(ex, "/web/app.js", "application/javascript; charset=utf-8"));
+
+        server.createContext("/api/systems", this::handleSystems);
+        server.createContext("/api/run/cvcf", this::handleRunCvcf);
+        server.createContext("/api/run/vij", this::handleRunVij);
+        server.createContext("/api/scan/ternary", this::handleTernaryScan);
+        server.createContext("/api/scan/square", this::handleSquareScan);
+    }
+
+    public int port() { return server.getAddress().getPort(); }
+    public void start() { server.start(); }
+    public void stop() { server.stop(0); }
+
+    public static void main(String[] args) throws Exception {
+        int port = 8765;
+        boolean openBrowser = true;
+        for (int i = 0; i < args.length; i++) {
+            if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
+            else if ("--no-open".equals(args[i])) openBrowser = false;
+        }
+        ExpMcsWebServer app = new ExpMcsWebServer(port);
+        app.start();
+        String url = "http://localhost:" + app.port();
+        System.out.println("expMCS Visual Viewer running at " + url + "  (Ctrl+C to stop)");
+        Runtime.getRuntime().addShutdownHook(new Thread(app::stop));
+        if (openBrowser && Desktop.isDesktopSupported()) {
+            try { Desktop.getDesktop().browse(URI.create(url)); } catch (Exception ignored) {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Static assets
+    // ------------------------------------------------------------------
+
+    private void handleStatic(HttpExchange ex, String resource, String contentType) throws IOException {
+        try (InputStream in = ExpMcsWebServer.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                sendText(ex, 404, "text/plain", "Not found: " + resource);
+                return;
+            }
+            byte[] bytes = in.readAllBytes();
+            ex.getResponseHeaders().set("Content-Type", contentType);
+            ex.sendResponseHeaders(200, bytes.length);
+            ex.getResponseBody().write(bytes);
+            ex.close();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // GET /api/systems
+    // ------------------------------------------------------------------
+
+    private void handleSystems(HttpExchange ex) throws IOException {
+        try {
+            List<Map<String, Object>> list = new ArrayList<>();
+            Path hamDir = ctx.getWorkspace().hamiltonianDir("_").getParent();
+            if (Files.isDirectory(hamDir)) {
+                try (Stream<Path> dirs = Files.list(hamDir)) {
+                    for (Path d : dirs.filter(Files::isDirectory).sorted().toList()) {
+                        String id = d.getFileName().toString();
+                        if (!id.endsWith("_CVCF")) continue;
+                        Path file = d.resolve("hamiltonian.json");
+                        if (!Files.exists(file)) continue;
+                        CECEntry entry = MAPPER.readValue(file.toFile(), CECEntry.class);
+                        if (entry.structurePhase == null || !"BCC_A2".equalsIgnoreCase(entry.structurePhase)) continue;
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("id", id);
+                        item.put("elements", entry.elements);
+                        item.put("structure", entry.structurePhase);
+                        item.put("model", entry.model);
+                        item.put("numComp", entry.elements.split("-").length);
+                        item.put("hasTempTerms", entry.hasTemperatureDependentTerms());
+                        list.add(item);
+                    }
+                }
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("cvcfSystems", list);
+            resp.put("defaultPort", port());
+            sendJson(ex, 200, resp);
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /api/run/cvcf
+    // ------------------------------------------------------------------
+
+    private void handleRunCvcf(HttpExchange ex) throws IOException {
+        try {
+            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            String mode = text(req, "mode", "remc_exact").toLowerCase(Locale.ROOT);
+            int L = intVal(req, "L", 4);
+            int nEquil = intVal(req, "nEquil", 60);
+            int nAvg = intVal(req, "nAvg", 120);
+            long seed = req.has("seed") ? req.get("seed").asLong() : 42L;
+            double T = dblVal(req, "T", 1273.0);
+            double kappa = dblVal(req, "kappa", 0.0);
+            String policyStr = text(req, "tempPolicy", "ALLOW_LINEAR").toUpperCase(Locale.ROOT);
+            CECEvaluator.TempTermPolicy policy = CECEvaluator.TempTermPolicy.valueOf(policyStr);
+
+            List<String> warnings = new ArrayList<>();
+            ModelSession session = buildCvcfSession(req, warnings);
+            List<String> elements = session.elements();
+            int K = elements.size();
+            double[] comp = readDoubleArray(req, "composition", equiatomic(K));
+            double[] deltaMu = readDoubleArray(req, "deltaMu", new double[K]);
+
+            MCSGeometry geo = MCSGeometry.build(session, L, null);
+            String prevProp = System.getProperty("expmcs.tempEciPolicy");
+            System.setProperty("expmcs.tempEciPolicy", policy.name());
+            try {
+                Map<String, Object> payload;
+                if (mode.startsWith("remc")) {
+                    SwapCriterion crit = mode.equals("remc_naive")
+                            ? SwapCriterion.NAIVE_STATIC : SwapCriterion.EXACT_T_DEPENDENT;
+                    double[] temps = readDoubleArray(req, "temperatures", new double[]{Math.max(500.0, T * 0.7), T, T * 1.4, T * 2.2});
+                    int spe = Math.max(1, intVal(req, "sweepsPerExchange", 2));
+                    int eqR = Math.max(5, nEquil / spe);
+                    int avR = Math.max(10, nAvg / spe);
+                    if (session.cecEntry.hasTemperatureDependentTerms()) {
+                        warnings.add("Temperature-dependent CEC (b != 0): integrated S uses E(T)=a+b*T unless STATIC_A_ONLY is selected.");
+                    }
+                    var remc = new ReplicaExchangeEngine(geo, PhysicsConstants.R_GAS, crit)
+                            .run(session, temps, comp, eqR, avR, spe, seed, () -> false);
+
+                    List<ThermodynamicResult> pts = new ArrayList<>();
+                    List<Map<String, Object>> series = new ArrayList<>();
+                    for (var out : remc.replicas()) {
+                        var r = out.result();
+                        var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(r, PhysicsConstants.R_GAS);
+                        pts.add(new ThermodynamicResult(r.getTemperature(), comp, Double.NaN, r.getHmixPerSite(),
+                                Double.NaN, stats.stdHmixPerSite(), stats.heatCapacity(), null, r.getAvgCFs(), stats.stdCFs()));
+                    }
+                    List<ThermodynamicResult> ti = ThermodynamicIntegrator.integrateTemperatureScan(pts);
+                    int pick = 0;
+                    double bestDist = Double.POSITIVE_INFINITY;
+                    for (int i = 0; i < ti.size(); i++) {
+                        ThermodynamicResult tr = ti.get(i);
+                        var out = remc.replicas().get(i);
+                        double d = Math.abs(tr.temperature - T);
+                        if (d < bestDist) { bestDist = d; pick = i; }
+                        Map<String, Object> pt = new LinkedHashMap<>();
+                        pt.put("T", tr.temperature);
+                        pt.put("H", tr.enthalpy);
+                        pt.put("S", tr.entropy);
+                        pt.put("G", tr.gibbsEnergy);
+                        pt.put("Cv", tr.heatCapacity);
+                        pt.put("acceptRate", out.result().getAcceptRate());
+                        pt.put("b2Lro", ClusterAnalyzer.b2OrderParameters(geo, out.finalConfig()));
+                        pt.put("x", out.result().getComposition());
+                        series.add(pt);
+                    }
+                    var chosenOut = remc.replicas().get(pick);
+                    var chosenTi = ti.get(pick);
+                    var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(chosenOut.result(), PhysicsConstants.R_GAS);
+                    payload = assemblePayload(
+                            geo.getPositions(), elements, L, chosenOut.finalConfig(), chosenOut.result(),
+                            geo, chosenTi.enthalpy, chosenTi.entropy, chosenTi.gibbsEnergy,
+                            stats, remc.swapAcceptanceRate(), null, series, warnings,
+                            mode.equals("remc_naive") ? "NAIVE_STATIC" : "EXACT_T_DEPENDENT");
+                } else if (mode.equals("sgmc") || mode.equals("vcsgc")) {
+                    MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
+                    double effKappa = mode.equals("vcsgc") ? Math.max(0.0, kappa) : 0.0;
+                    var engine = new SemiGrandCanonicalEngine(geo, deltaMu, effKappa, comp);
+                    var spec = new McSimulationEngine.SimulationSpec(
+                            comp, nEquil, nAvg, seed, true, null, null, null, () -> false);
+                    var out = engine.run(runner, spec);
+                    var r = out.result();
+                    var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(r, PhysicsConstants.R_GAS);
+                    double[] effMu = effKappa > 0.0 ? engine.effectiveDeltaMu(r.getComposition()) : deltaMu;
+                    payload = assemblePayload(
+                            geo.getPositions(), elements, L, out.finalConfig(), r,
+                            geo, r.getHmixPerSite(), Double.NaN, Double.NaN,
+                            stats, Double.NaN, effMu, List.of(), warnings,
+                            mode.toUpperCase(Locale.ROOT));
+                } else {
+                    MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
+                    var run = runner.run(comp, nEquil, nAvg, seed, null, null, () -> false);
+                    var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(run.result, PhysicsConstants.R_GAS);
+                    payload = assemblePayload(
+                            geo.getPositions(), elements, L, run.finalConfig, run.result,
+                            geo, run.result.getHmixPerSite(), Double.NaN, Double.NaN,
+                            stats, Double.NaN, null, List.of(), warnings, "CMC");
+                }
+                sendJson(ex, 200, payload);
+            } finally {
+                if (prevProp == null) System.clearProperty("expmcs.tempEciPolicy");
+                else System.setProperty("expmcs.tempEciPolicy", prevProp);
+            }
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /api/run/vij  (static b=0 multi-shell BCC pairwise V_ij)
+    // ------------------------------------------------------------------
+
+    private void handleRunVij(HttpExchange ex) throws IOException {
+        try {
+            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            String vijText = text(req, "vijText", null);
+            if (vijText == null || vijText.isBlank()) {
+                throw new IllegalArgumentException("vijText is required (BraWl *_V_ijs.txt content)");
+            }
+            int K = intVal(req, "numComp", 4);
+            int nShells = intVal(req, "nShells", 6);
+            int L = Math.max(5, intVal(req, "L", 6));
+            double T = dblVal(req, "T", 800.0);
+            int nEquil = intVal(req, "nEquil", 600);
+            int nAvg = intVal(req, "nAvg", 400);
+            long seed = req.has("seed") ? req.get("seed").asLong() : 2025L;
+            double scale = dblVal(req, "unitScale", PairInteractionModel.RYDBERG_TO_J_PER_MOL);
+            List<String> elements = readStringList(req, "elements", List.of("Al", "Ti", "V", "Nb"));
+            double[] comp = readDoubleArray(req, "composition", equiatomic(K));
+
+            Path tmp = Files.createTempFile("expmcs_vij_", ".txt");
+            double[][][] v;
+            try {
+                Files.writeString(tmp, vijText, StandardCharsets.UTF_8);
+                v = PairInteractionModel.loadBrawlVij(tmp, K, nShells, scale);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+
+            PairInteractionModel model = new PairInteractionModel(L, K, v);
+            List<Vector3D> positions = buildBccPositions(L);
+            int N = model.nSites();
+            LatticeConfig cfg = new LatticeConfig(N, K);
+            Random rng = new Random(seed);
+            cfg.randomise(comp, rng);
+            double curE = model.totalEnergy(cfg);
+            double invRT = 1.0 / (PhysicsConstants.R_GAS * T);
+
+            for (int s = 0; s < nEquil; s++) curE = vijSweep(model, cfg, curE, invRT, rng);
+            double sumE = 0.0;
+            double[] seriesE = new double[nAvg];
+            for (int s = 0; s < nAvg; s++) {
+                curE = vijSweep(model, cfg, curE, invRT, rng);
+                seriesE[s] = curE;
+                sumE += curE;
+            }
+            double ePerAtom = sumE / ((double) nAvg * N);
+            double[] eta = b2EtaFromPositions(positions, cfg);
+            Map<String, Object> sroMap = Map.of("1NN", compute1nnPairSro(positions, cfg, L));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("mode", "VIJ_STATIC");
+            payload.put("elements", elements);
+            payload.put("T", T);
+            payload.put("L", L);
+            payload.put("warnings", List.of());
+            payload.put("kpi", Map.of(
+                    "enthalpy", ePerAtom, "entropy", Double.NaN, "gibbsEnergy", Double.NaN,
+                    "heatCapacity", Double.NaN, "stdEnthalpy", Double.NaN, "tauInt", Double.NaN,
+                    "swapRate", Double.NaN));
+            payload.put("b2Lro", eta);
+            payload.put("sro", sroMap);
+            payload.put("multipointSro", List.of());
+            payload.put("clusters", Map.of());
+            payload.put("series", List.of());
+            payload.put("supercell", exportSupercell(positions, cfg, L, elements));
+            payload.put("diffraction", computeDiffractionBundle(positions, cfg, elements, L));
+            payload.put("xyz", exportXyzDirect(positions, cfg, elements, 3.11));
+            sendJson(ex, 200, payload);
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /api/scan/ternary & /api/scan/square
+    // ------------------------------------------------------------------
+
+    private void handleTernaryScan(HttpExchange ex) throws IOException {
+        try {
+            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            ModelSession session = buildCvcfSession(req, new ArrayList<>());
+            double T = dblVal(req, "T", 1000.0);
+            int n = Math.min(12, Math.max(3, intVal(req, "n", 6)));
+            String propName = text(req, "property", "ENTHALPY").toUpperCase(Locale.ROOT);
+            TernaryGridScan.Quantity q = new TernaryGridScan.PropertyQuantity(Property.valueOf(propName));
+            var params = new org.ce.calculation.workflow.CalculationService.McsParams(
+                    intVal(req, "L", 4), intVal(req, "nEquil", 30), intVal(req, "nAvg", 60), 42L);
+            TernaryGridScan.Result res = TernaryGridScan.run(
+                    ctx.getCalculationService(), session, session.elements(), T, q, n, params, null);
+            List<Map<String, Object>> pts = new ArrayList<>();
+            for (var p : res.points()) {
+                pts.add(Map.of("fa", p.fa(), "fb", p.fb(), "fc", p.fc(),
+                        "value", p.value(), "region", p.region().name()));
+            }
+            sendJson(ex, 200, Map.of(
+                    "elements", res.elements(), "T", res.temperature(),
+                    "quantity", q.label(), "skipped", res.skipped(), "points", pts));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    private void handleSquareScan(HttpExchange ex) throws IOException {
+        try {
+            JsonNode req = MAPPER.readTree(ex.getRequestBody());
+            ModelSession session = buildCvcfSession(req, new ArrayList<>());
+            double T = dblVal(req, "T", 1273.0);
+            int n = Math.min(8, Math.max(3, intVal(req, "n", 5)));
+            String propName = text(req, "property", "ENTHALPY").toUpperCase(Locale.ROOT);
+            QuaternarySquareScan.Quantity q = new QuaternarySquareScan.PropertyQuantity(Property.valueOf(propName));
+            var params = new org.ce.calculation.workflow.CalculationService.McsParams(
+                    intVal(req, "L", 4), intVal(req, "nEquil", 20), intVal(req, "nAvg", 40), 42L);
+
+            List<String> el = session.elements();
+            List<String> swapped = List.of(el.get(0), el.get(1), el.get(3), el.get(2));
+            var r1 = QuaternarySquareScan.run(ctx.getCalculationService(), session, el,
+                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, null);
+            var r2 = QuaternarySquareScan.run(ctx.getCalculationService(), session, swapped,
+                    QuaternarySquareScan.Variant.STANDARD, T, q, n, params, null);
+            sendJson(ex, 200, Map.of(
+                    "quantity", q.label(), "T", T,
+                    "standard", squareToMap(r1), "swapped", squareToMap(r2)));
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Assembly helpers
+    // ------------------------------------------------------------------
+
+    private Map<String, Object> assemblePayload(
+            List<Vector3D> positions, List<String> elements, int L, LatticeConfig finalCfg,
+            MCResult r, MCSGeometry geo, double H, double S, double G,
+            TimeSeriesAnalyzer.StatsSummary stats, double swapRate, double[] effMu,
+            List<Map<String, Object>> series, List<String> warnings, String mode) {
+
+        var obs = PairSroExtractor.INSTANCE.extract(geo, r, finalCfg);
+        Map<String, Object> kpi = new LinkedHashMap<>();
+        kpi.put("enthalpy", H);
+        kpi.put("entropy", S);
+        kpi.put("gibbsEnergy", G);
+        kpi.put("heatCapacity", stats.heatCapacity());
+        kpi.put("stdEnthalpy", stats.stdHmixPerSite());
+        kpi.put("tauInt", stats.tauInt());
+        kpi.put("nEff", stats.nEff());
+        kpi.put("acceptRate", r.getAcceptRate());
+        kpi.put("swapRate", swapRate);
+        if (effMu != null) kpi.put("effectiveDeltaMu", effMu);
+
+        List<Map<String, Object>> mpList = new ArrayList<>();
+        if (obs.tetrahedronSro() != null) {
+            int limit = 24;
+            for (var t : obs.tetrahedronSro().values()) {
+                mpList.add(Map.of("cfName", t.cfName, "probability", t.probability,
+                        "reference", t.reference, "alpha", t.alpha));
+                if (mpList.size() >= limit) break;
+            }
+        }
+
+        Map<String, Object> clustersOut = new LinkedHashMap<>();
+        if (obs.clusterDistributions() != null) {
+            for (var entry : obs.clusterDistributions().entrySet()) {
+                var d = entry.getValue();
+                clustersOut.put(elements.get(entry.getKey()), Map.of(
+                        "sizeCounts", d.sizeCounts(),
+                        "totalSoluteAtoms", d.totalSoluteAtoms(),
+                        "clusterCount", d.clusterCount(),
+                        "largestClusterSize", d.largestClusterSize(),
+                        "weightAvgClusterSize", d.weightAvgClusterSize(),
+                        "percolates", d.percolates()));
+            }
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("mode", mode);
+        payload.put("elements", elements);
+        payload.put("T", r.getTemperature());
+        payload.put("L", L);
+        payload.put("warnings", warnings);
+        payload.put("kpi", kpi);
+        payload.put("b2Lro", obs.b2Lro());
+        payload.put("sro", obs.pairSro() != null ? obs.pairSro() : Map.of());
+        payload.put("multipointSro", mpList);
+        payload.put("clusters", clustersOut);
+        payload.put("series", series);
+        payload.put("supercell", exportSupercell(positions, finalCfg, L, elements));
+        payload.put("diffraction", computeDiffractionBundle(positions, finalCfg, elements, L));
+        payload.put("xyz", SupercellSnapshotExporter.toXyz(geo, finalCfg, elements, 3.25));
+        return payload;
+    }
+
+    private Map<String, Object> computeDiffractionBundle(
+            List<Vector3D> positions, LatticeConfig cfg, List<String> elements, int L) {
+        int K = elements.size();
+        double[] fX = new double[K];
+        double[] bN = new double[K];
+        for (int i = 0; i < K; i++) {
+            String sym = elements.get(i);
+            fX[i] = XRAY_Z.getOrDefault(sym, 20.0 + i * 5.0);
+            bN[i] = NEUTRON_B.containsKey(sym) ? NEUTRON_B.get(sym)[0] : 5.0;
+        }
+        int gridN = 25;
+        double[][] sliceX = DiffuseScatteringCalculator.slice2D(
+                positions, cfg, fX, new double[]{0, 0, 0}, new double[]{1.5, 0, 0}, new double[]{0, 0, 1.5}, gridN, gridN);
+        double[][] sliceN = DiffuseScatteringCalculator.slice2D(
+                positions, cfg, bN, new double[]{0, 0, 0}, new double[]{1.5, 0, 0}, new double[]{0, 0, 1.5}, gridN, gridN);
+        double iXrayH = DiffuseScatteringCalculator.diffuseIntensity(positions, cfg, 0, 0, 1, fX);
+        double iNeutH = DiffuseScatteringCalculator.diffuseIntensity(positions, cfg, 0, 0, 1, bN);
+        double iNeutOff = DiffuseScatteringCalculator.diffuseIntensity(positions, cfg, 0, 0, 0.5, bN);
+        double[][] sH = DiffuseScatteringCalculator.partialStructureFactor(positions, cfg, 0, 0, 1);
+
+        // Powder Debye curve (1NN)
+        double[] x = cfg.composition();
+        double[][][] alpha1 = new double[1][K][K];
+        for (var p : compute1nnPairSro(positions, cfg, L)) {
+            int i = (int) p.get("i"), j = (int) p.get("j");
+            double a = (double) p.get("alpha");
+            alpha1[0][i][j] = a;
+            alpha1[0][j][i] = a;
+        }
+        double[] q = new double[60];
+        for (int i = 0; i < q.length; i++) q[i] = 0.2 + 7.8 * i / (q.length - 1);
+        double[] pNeut = DiffuseScatteringCalculator.powderIntensity(q, x, bN, new double[]{2.75}, new int[]{8}, alpha1);
+        double[] pXray = DiffuseScatteringCalculator.powderIntensity(q, x, fX, new double[]{2.75}, new int[]{8}, alpha1);
+        double[] laueN = DiffuseScatteringCalculator.powderIntensity(q, x, bN, new double[]{2.75}, new int[]{8}, new double[1][K][K]);
+        double[] laueX = DiffuseScatteringCalculator.powderIntensity(q, x, fX, new double[]{2.75}, new int[]{8}, new double[1][K][K]);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("gridN", gridN);
+        out.put("hRange", new double[]{-1.5, 1.5});
+        out.put("h0lXray", sliceX);
+        out.put("h0lNeutron", sliceN);
+        out.put("iXrayH", iXrayH);
+        out.put("iNeutH", iNeutH);
+        out.put("iNeutOff", iNeutOff);
+        out.put("sH", sH);
+        out.put("q", q);
+        out.put("powderNeutron", pNeut);
+        out.put("powderXray", pXray);
+        out.put("laueNeutron", laueN[0]);
+        out.put("laueXray", laueX[0]);
+        return out;
+    }
+
+    private ModelSession buildCvcfSession(JsonNode req, List<String> warnings) throws Exception {
+        var builder = new ModelSession.Builder(ctx.getHamiltonianStore());
+        if (req.has("inlineCec") && !req.get("inlineCec").isNull()) {
+            CECEntry cec = MAPPER.treeToValue(req.get("inlineCec"), CECEntry.class);
+            String st = cec.structurePhase != null ? cec.structurePhase : "BCC_A2";
+            String mod = cec.model != null ? cec.model : "T";
+            if (mod.endsWith("_CVCF")) mod = mod.substring(0, mod.length() - 5);
+            if (cec.hasTemperatureDependentTerms()) {
+                warnings.add("Uploaded CEC contains temperature-dependent (b != 0) terms.");
+            }
+            return builder.build(new SystemId(cec.elements, st, mod), EngineConfig.MCS, cec, null);
+        }
+        String sysId = text(req, "systemId", "Nb-Ti-V-Zr_BCC_A2_T_CVCF");
+        if (sysId.endsWith("_CVCF")) sysId = sysId.substring(0, sysId.length() - 5);
+        String[] parts = sysId.split("_");
+        String elems = parts[0];
+        String struct = parts.length >= 3 ? parts[1] + "_" + parts[2] : "BCC_A2";
+        String mod = parts.length >= 4 ? parts[3] : "T";
+        return builder.build(new SystemId(elems, struct, mod), EngineConfig.MCS, null);
+    }
+
+    private static Map<String, Object> squareToMap(QuaternarySquareScan.Result r) {
+        List<Map<String, Object>> pts = new ArrayList<>();
+        for (var p : r.points()) {
+            pts.add(Map.of("X", p.x(), "Y", p.y(), "value", p.value(), "region", p.region().name()));
+        }
+        return Map.of("slotOrder", r.elements(), "points", pts, "skipped", r.skipped());
+    }
+
+    private static Map<String, Object> exportSupercell(
+            List<Vector3D> positions, LatticeConfig cfg, int L, List<String> elements) {
+        int N = cfg.getN();
+        List<double[]> atoms = new ArrayList<>(N);
+        for (int i = 0; i < N; i++) {
+            Vector3D p = positions.get(i);
+            atoms.add(new double[]{p.getX(), p.getY(), p.getZ(), cfg.getOccupation(i)});
+        }
+        return Map.of("L", L, "elements", elements, "atoms", atoms);
+    }
+
+    private static String exportXyzDirect(List<Vector3D> pos, LatticeConfig cfg, List<String> elems, double a0) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(cfg.getN()).append('\n');
+        sb.append("Lattice=\"").append(a0).append(" 0 0 0 ").append(a0).append(" 0 0 0 ").append(a0).append("\"\n");
+        for (int i = 0; i < cfg.getN(); i++) {
+            Vector3D p = pos.get(i);
+            sb.append(elems.get(cfg.getOccupation(i))).append(' ')
+              .append(String.format(Locale.ROOT, "%.6f %.6f %.6f%n", p.getX() * a0, p.getY() * a0, p.getZ() * a0));
+        }
+        return sb.toString();
+    }
+
+    private static double vijSweep(PairInteractionModel model, LatticeConfig cfg, double curE, double invRT, Random rng) {
+        int N = cfg.getN();
+        for (int m = 0; m < N; m++) {
+            int i = rng.nextInt(N), j = rng.nextInt(N);
+            int si = cfg.getOccupation(i), sj = cfg.getOccupation(j);
+            if (si == sj) continue;
+            double dE = model.deltaEExchange(cfg, i, j);
+            if (dE <= 0.0 || rng.nextDouble() < Math.exp(-dE * invRT)) {
+                cfg.setOccupation(i, sj);
+                cfg.setOccupation(j, si);
+                curE += dE;
+            }
+        }
+        return curE;
+    }
+
+    private static List<Vector3D> buildBccPositions(int L) {
+        List<Vector3D> pos = new ArrayList<>(2 * L * L * L);
+        for (int x = 0; x < L; x++)
+            for (int y = 0; y < L; y++)
+                for (int z = 0; z < L; z++) {
+                    pos.add(new Vector3D(x, y, z));
+                    pos.add(new Vector3D(x + 0.5, y + 0.5, z + 0.5));
+                }
+        return pos;
+    }
+
+    private static double[] b2EtaFromPositions(List<Vector3D> pos, LatticeConfig cfg) {
+        int K = cfg.getNumComp();
+        int[][] c = new int[2][K];
+        int[] n = new int[2];
+        for (int i = 0; i < cfg.getN(); i++) {
+            int sub = Math.abs(pos.get(i).getX() - Math.rint(pos.get(i).getX())) > 0.25 ? 1 : 0;
+            c[sub][cfg.getOccupation(i)]++;
+            n[sub]++;
+        }
+        double[] eta = new double[K];
+        for (int k = 0; k < K; k++) eta[k] = Math.abs((double) c[0][k] / n[0] - (double) c[1][k] / n[1]);
+        return eta;
+    }
+
+    private static List<Map<String, Object>> compute1nnPairSro(List<Vector3D> pos, LatticeConfig cfg, int L) {
+        int K = cfg.getNumComp(), N = cfg.getN(), M = 2 * L;
+        Map<Long, Integer> idx = new LinkedHashMap<>(N * 2);
+        int[] ux = new int[N], uy = new int[N], uz = new int[N];
+        for (int i = 0; i < N; i++) {
+            ux[i] = Math.floorMod((int) Math.rint(2 * pos.get(i).getX()), M);
+            uy[i] = Math.floorMod((int) Math.rint(2 * pos.get(i).getY()), M);
+            uz[i] = Math.floorMod((int) Math.rint(2 * pos.get(i).getZ()), M);
+            idx.put(((long) ux[i] * M + uy[i]) * M + uz[i], i);
+        }
+        long[][] counts = new long[K][K];
+        int[] occ = cfg.getRawOcc();
+        for (int i = 0; i < N; i++) {
+            for (int dx : new int[]{-1, 1})
+                for (int dy : new int[]{-1, 1})
+                    for (int dz : new int[]{-1, 1}) {
+                        long key = ((long) Math.floorMod(ux[i] + dx, M) * M + Math.floorMod(uy[i] + dy, M)) * M
+                                + Math.floorMod(uz[i] + dz, M);
+                        counts[occ[i]][occ[idx.get(key)]]++;
+                    }
+        }
+        double total = 8.0 * N;
+        double[] x = cfg.composition();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < K; i++) {
+            for (int j = i + 1; j < K; j++) {
+                double p = (counts[i][j] + counts[j][i]) / (2.0 * total);
+                double ref = x[i] * x[j];
+                double alpha = ref > 0.0 ? 1.0 - p / ref : Double.NaN;
+                out.add(Map.of("i", i, "j", j, "probability", p, "reference", ref, "alpha", alpha));
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // JSON utilities
+    // ------------------------------------------------------------------
+
+    private static void sendJson(HttpExchange ex, int status, Object body) throws IOException {
+        byte[] bytes = MAPPER.writeValueAsBytes(body);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.sendResponseHeaders(status, bytes.length);
+        ex.getResponseBody().write(bytes);
+        ex.close();
+    }
+
+    private static void sendText(HttpExchange ex, int status, String type, String text) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", type);
+        ex.sendResponseHeaders(status, bytes.length);
+        ex.getResponseBody().write(bytes);
+        ex.close();
+    }
+
+    private static void sendError(HttpExchange ex, Exception e) throws IOException {
+        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        sendJson(ex, 400, Map.of("error", msg));
+    }
+
+    private static String text(JsonNode n, String k, String def) {
+        return n != null && n.has(k) && !n.get(k).isNull() ? n.get(k).asText() : def;
+    }
+    private static int intVal(JsonNode n, String k, int def) {
+        return n != null && n.has(k) && !n.get(k).isNull() ? n.get(k).asInt() : def;
+    }
+    private static double dblVal(JsonNode n, String k, double def) {
+        return n != null && n.has(k) && !n.get(k).isNull() ? n.get(k).asDouble() : def;
+    }
+    private static double[] equiatomic(int K) {
+        double[] x = new double[K];
+        Arrays.fill(x, 1.0 / K);
+        return x;
+    }
+    private static double[] readDoubleArray(JsonNode n, String k, double[] def) {
+        if (n == null || !n.has(k) || !n.get(k).isArray() || n.get(k).isEmpty()) return def;
+        double[] arr = new double[n.get(k).size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = n.get(k).get(i).asDouble();
+        return arr;
+    }
+    private static List<String> readStringList(JsonNode n, String k, List<String> def) {
+        if (n == null || !n.has(k) || !n.get(k).isArray() || n.get(k).isEmpty()) return def;
+        List<String> out = new ArrayList<>();
+        n.get(k).forEach(node -> out.add(node.asText()));
+        return out;
+    }
+}

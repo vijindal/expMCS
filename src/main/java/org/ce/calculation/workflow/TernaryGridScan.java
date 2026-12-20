@@ -147,6 +147,13 @@ public final class TernaryGridScan {
      */
     public static Result run(CalculationService service, ModelSession session, List<String> elements,
             double temperature, Quantity quantity, int n, Consumer<ProgressEvent> eventSink) throws Exception {
+        return run(service, session, elements, temperature, quantity, n, CalculationService.McsParams.DEFAULT, eventSink);
+    }
+
+    public static Result run(CalculationService service, ModelSession session, List<String> elements,
+            double temperature, Quantity quantity, int n, CalculationService.McsParams mcsParams,
+            Consumer<ProgressEvent> eventSink) throws Exception {
+        CalculationService.McsParams params = mcsParams != null ? mcsParams : CalculationService.McsParams.DEFAULT;
 
         if (elements.size() != 3)
             throw new IllegalArgumentException("Ternary grid scan requires exactly 3 elements, got " + elements);
@@ -231,10 +238,10 @@ public final class TernaryGridScan {
                     if (eventSink != null) eventSink.accept(new ProgressEvent.ScanPoint(index, total));
                     continue; // no matching CVCF terms for this pair
                 }
-                value = binaryEdgePointValue(service, binarySession, elA, elB, xB, temperature, quantity);
+                value = binaryEdgePointValue(service, binarySession, elA, elB, xB, temperature, quantity, params);
                 region = Region.EDGE;
             } else {
-                value = query(service, session, elements, temperature, property, quantity, f[0], f[1], f[2], cache);
+                value = query(service, session, elements, temperature, property, quantity, f[0], f[1], f[2], params, cache);
                 region = Region.INTERIOR;
             }
 
@@ -317,7 +324,7 @@ public final class TernaryGridScan {
 
     private static Double query(CalculationService service, ModelSession session, List<String> elements,
             double temperature, Property property, Quantity quantity, double fa, double fb, double fc,
-            Map<String, Double> cache) throws Exception {
+            CalculationService.McsParams mcsParams, Map<String, Double> cache) throws Exception {
         String key = fa + "," + fb + "," + fc;
         if (cache.containsKey(key)) return cache.get(key);
 
@@ -328,7 +335,7 @@ public final class TernaryGridScan {
 
         Double result;
         try {
-            ThermodynamicResult r = service.calculate(session, conditions, property, null, null);
+            ThermodynamicResult r = service.calculate(session, conditions, property, mcsParams, null, null);
             result = (Boolean.FALSE.equals(r.converged)) ? null : extractQuantity(r, quantity, elements);
         } catch (Exception e) {
             result = null;
@@ -339,7 +346,8 @@ public final class TernaryGridScan {
 
     /** Solves the binary system at composition xB (fraction of elB) and extracts the requested quantity. */
     private static Double binaryEdgePointValue(CalculationService service, ModelSession binarySession,
-            String elA, String elB, double xB, double temperature, Quantity quantity) throws Exception {
+            String elA, String elB, double xB, double temperature, Quantity quantity,
+            CalculationService.McsParams mcsParams) throws Exception {
 
         Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
         Map<String, Double> composition = new LinkedHashMap<>();
@@ -347,7 +355,7 @@ public final class TernaryGridScan {
         Conditions conditions = new Conditions(temperature, composition);
 
         try {
-            ThermodynamicResult r = service.calculate(binarySession, conditions, property, null, null);
+            ThermodynamicResult r = service.calculate(binarySession, conditions, property, mcsParams, null, null);
             if (Boolean.FALSE.equals(r.converged)) return null;
             double value = extractQuantity(r, quantity, List.of(elA, elB));
             return Double.isNaN(value) ? null : value;
@@ -378,6 +386,7 @@ public final class TernaryGridScan {
                 case GIBBS_ENERGY -> r.gibbsEnergy;
                 case ENTHALPY -> r.enthalpy;
                 case ENTROPY -> r.entropy;
+                case HEAT_CAPACITY -> r.heatCapacity;
                 default -> Double.NaN;
             };
         }

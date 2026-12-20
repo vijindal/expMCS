@@ -196,6 +196,62 @@ public class ThermodynamicWorkflow {
     }
 
     /**
+     * Runs a Semi-Grand Canonical Monte Carlo (SGMC) simulation at fixed {@code (T, deltaMu)}.
+     */
+    public StepOutput runSemiGrand(
+            ModelSession session,
+            double temperature,
+            double[] initialComposition,
+            double[] deltaMu,
+            Property property,
+            int L,
+            int nEquil,
+            int nAvg,
+            Long seed,
+            LatticeConfig initialConfig,
+            Consumer<String> progressSink,
+            Consumer<ProgressEvent> eventSink) throws Exception {
+
+        validateInputs(session, temperature, initialComposition);
+        MCSDebug.setSink(progressSink);
+        try {
+            McsCache cache = getOrBuildMcsCache(session, new Request(
+                    temperature, initialComposition, property, progressSink, eventSink,
+                    L, nEquil, nAvg, seed, initialConfig, null));
+
+            if (eventSink != null) {
+                eventSink.accept(new ProgressEvent.EngineStart("SGMC", nEquil + nAvg));
+            }
+            boolean deterministic = seed != null;
+            long actualSeed = deterministic ? seed : System.currentTimeMillis();
+
+            org.ce.model.mcs.SemiGrandCanonicalEngine sgmc =
+                    new org.ce.model.mcs.SemiGrandCanonicalEngine(cache.geo(), deltaMu);
+            McSimulationEngine.SimulationOutput output = sgmc.run(
+                    cache.runner(),
+                    new McSimulationEngine.SimulationSpec(
+                            initialComposition,
+                            nEquil,
+                            nAvg,
+                            actualSeed,
+                            deterministic,
+                            initialConfig,
+                            progressSink,
+                            null,
+                            () -> Thread.currentThread().isInterrupted()));
+
+            double[] sampledComp = output.result().getComposition();
+            ThermodynamicResult res = buildThermodynamicResult(
+                    cache.geo(), temperature, sampledComp, property, output);
+            emit(progressSink, String.format("  [SGMC] T=%.1f K, <x>=%s, H=%.4f J/mol",
+                    temperature, Arrays.toString(sampledComp), res.enthalpy));
+            return new StepOutput(res, output.finalConfig());
+        } finally {
+            MCSDebug.clearSink();
+        }
+    }
+
+    /**
      * Runs Parallel Tempering (REMC) across a constant-composition temperature ladder
      * and returns results in the exact order of {@code temperatures}.
      */

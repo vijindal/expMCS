@@ -154,6 +154,15 @@ public final class QuaternarySquareScan {
     public static Result run(CalculationService service, ModelSession session, List<String> slotOrder,
             Variant variant, double temperature, Quantity quantity, int n, Consumer<ProgressEvent> eventSink)
             throws Exception {
+        return run(service, session, slotOrder, variant, temperature, quantity, n,
+                CalculationService.McsParams.DEFAULT, eventSink);
+    }
+
+    public static Result run(CalculationService service, ModelSession session, List<String> slotOrder,
+            Variant variant, double temperature, Quantity quantity, int n,
+            CalculationService.McsParams mcsParams, Consumer<ProgressEvent> eventSink)
+            throws Exception {
+        CalculationService.McsParams params = mcsParams != null ? mcsParams : CalculationService.McsParams.DEFAULT;
 
         if (slotOrder.size() != 4)
             throw new IllegalArgumentException("Quaternary square scan requires exactly 4 elements, got " + slotOrder);
@@ -236,14 +245,14 @@ public final class QuaternarySquareScan {
                     continue;
                 }
                 value = twoElementPointValue(service, binarySession, List.of(elA, elB),
-                        Map.of(elB, xB), temperature, quantity);
+                        Map.of(elB, xB), temperature, quantity, params);
                 region = Region.SQUARE_EDGE_BINARY;
             } else {
                 Map<String, Double> composition = new LinkedHashMap<>();
                 composition.put(order.get(1), frac[1]);
                 composition.put(order.get(2), frac[2]);
                 composition.put(order.get(3), frac[3]);
-                value = query(service, session, order, temperature, property, quantity, frac, cache);
+                value = query(service, session, order, temperature, property, quantity, frac, params, cache);
                 region = Region.INTERIOR;
             }
 
@@ -301,7 +310,7 @@ public final class QuaternarySquareScan {
 
     private static Double query(CalculationService service, ModelSession session, List<String> order,
             double temperature, Property property, Quantity quantity, double[] frac,
-            Map<String, Double> cache) throws Exception {
+            CalculationService.McsParams mcsParams, Map<String, Double> cache) throws Exception {
         String key = frac[0] + "," + frac[1] + "," + frac[2] + "," + frac[3];
         if (cache.containsKey(key)) return cache.get(key);
 
@@ -313,7 +322,7 @@ public final class QuaternarySquareScan {
 
         Double result;
         try {
-            ThermodynamicResult r = service.calculate(session, conditions, property, null, null);
+            ThermodynamicResult r = service.calculate(session, conditions, property, mcsParams, null, null);
             result = (Boolean.FALSE.equals(r.converged)) ? null : extractQuantity(r, quantity, order);
         } catch (Exception e) {
             result = null;
@@ -324,14 +333,15 @@ public final class QuaternarySquareScan {
 
     /** Solves a binary session at the given composition and extracts the requested quantity. */
     private static Double twoElementPointValue(CalculationService service, ModelSession lowerSession,
-            List<String> lowerElements, Map<String, Double> composition, double temperature, Quantity quantity)
+            List<String> lowerElements, Map<String, Double> composition, double temperature, Quantity quantity,
+            CalculationService.McsParams mcsParams)
             throws Exception {
 
         Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
         Conditions conditions = new Conditions(temperature, composition);
 
         try {
-            ThermodynamicResult r = service.calculate(lowerSession, conditions, property, null, null);
+            ThermodynamicResult r = service.calculate(lowerSession, conditions, property, mcsParams, null, null);
             if (Boolean.FALSE.equals(r.converged)) return null;
             double value = extractQuantity(r, quantity, lowerElements);
             return Double.isNaN(value) ? null : value;
@@ -362,6 +372,7 @@ public final class QuaternarySquareScan {
                 case GIBBS_ENERGY -> r.gibbsEnergy;
                 case ENTHALPY -> r.enthalpy;
                 case ENTROPY -> r.entropy;
+                case HEAT_CAPACITY -> r.heatCapacity;
                 default -> Double.NaN;
             };
         }

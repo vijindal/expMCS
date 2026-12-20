@@ -173,7 +173,7 @@ public final class QuaternarySquareCommand {
         sys.put("elements", "Nb-Ti-V-Zr");
         sys.put("structure", "BCC_A2");
         sys.put("model", "T");
-        sys.put("engine", "CVM");
+        sys.put("engine", "MCS");
         req.put("calculation", "GIBBS_ENERGY");
         req.put("temperature", 1273);
         req.put("n", 50);
@@ -183,7 +183,7 @@ public final class QuaternarySquareCommand {
         ArrayNode fields = out.putArray("fields");
         fields.add("system.elements: exactly 4 elements, e.g. 'Nb-Ti-V-Zr' (required)");
         fields.add("system.structure, system.model: as in 'api' (required)");
-        fields.add("system.engine: 'CVM' or 'MCS', default 'CVM'");
+        fields.add("system.engine: 'MCS' (default 'MCS')");
         fields.add("calculation: GIBBS_ENERGY | ENTHALPY | ENTROPY | SRO, default GIBBS_ENERGY");
         fields.add("pair: required when calculation is 'SRO' - a 2-element array of element names "
                 + "from system.elements, e.g. [\"Nb\",\"Ti\"] (1st-neighbour pair SRO only)");

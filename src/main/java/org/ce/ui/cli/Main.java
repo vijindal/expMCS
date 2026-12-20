@@ -41,20 +41,25 @@ public class Main {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0 && (args[0].equals("--help") || args[0].equals("-h") || args[0].equalsIgnoreCase("help"))) {
+            printHelp();
+            return;
+        }
+
         java.util.List<String> argList = new java.util.ArrayList<>(java.util.Arrays.asList(args));
         verbose = argList.remove("--verbose") || argList.remove("-v");
         EngineConfig engine = EngineConfig.MCS;
         int engineFlagIdx = argList.indexOf("--engine");
         if (engineFlagIdx >= 0) {
             if (engineFlagIdx + 1 >= argList.size()) {
-                System.err.println("--engine requires a value: CVM or MCS");
+                System.err.println("--engine requires a value (e.g. MCS)");
                 System.exit(1);
             }
             String engineName = argList.get(engineFlagIdx + 1).toUpperCase();
             try {
                 engine = EngineConfig.valueOf(engineName);
             } catch (IllegalArgumentException e) {
-                System.err.println("Unknown --engine '" + engineName + "'. Use CVM or MCS.");
+                System.err.println("Unknown --engine '" + engineName + "'. Use MCS.");
                 System.exit(1);
             }
             argList.remove(engineFlagIdx + 1);
@@ -103,14 +108,12 @@ public class Main {
 
         // ── calc_min ─────────────────────────────────────────────────────────
         if (args.length > 0 && args[0].equals("calc_min")) {
+            if (args.length == 2 && (args[1].equals("--help") || args[1].equals("-h"))) {
+                printCalcMinUsage(System.out);
+                return;
+            }
             if (args.length < 6) {
-                System.err.println(
-                        "Usage: calc_min <elements> <structure> <model> <temp> <El>=<x> [<El>=<x> ...] [G|H|S] [--verbose]\n" +
-                        "                 [--engine MCS] [L=<n>] [nEquil=<n>] [nAvg=<n>]\n" +
-                        "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5\n" +
-                        "  e.g.  calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S\n" +
-                        "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 --engine MCS L=8 nEquil=1000 nAvg=2000\n" +
-                        "  Any element may be omitted; its fraction is derived as 1 - sum(given).");
+                printCalcMinUsage(System.err);
                 System.exit(1);
             }
             String elements  = args[1];
@@ -163,12 +166,13 @@ public class Main {
         String structure = args.length > 2 ? args[2] : "BCC_B2";
         String model     = args.length > 3 ? args[3] : "T";
 
-        if (!mode.equals("type1a") && !mode.equals("type1b")
+        if (!mode.equals("type1a")
                 && !mode.equals("type2") && !mode.equals("all")
                 && !mode.equals("view")) {
             System.err.println("Unknown mode: " + mode);
-            System.err.println("Usage: <mode> [elements] [structure] [model] [--verbose] [--engine CVM|MCS]");
-            System.err.println("  mode: type1a | type1b | type2 | all | calc_min | view");
+            System.err.println("Usage: <mode> [elements] [structure] [model] [--verbose] [--engine MCS]");
+            System.err.println("  mode: type1a | type2 | all | calc_min | view | api | ternary_grid | quaternary_square");
+            System.err.println("  Run with --help for full usage.");
             System.exit(1);
         }
 
@@ -205,26 +209,6 @@ public class Main {
 
                 org.ce.model.cluster.ClusterCFIdentificationPipeline.runFullWorkflow(config, sink);
                 if (verbose) System.out.println("Identification complete.");
-            }
-
-            // ── TYPE-1b: Scaffold empty Hamiltonian ───────────────────────────
-            if (mode.equals("type1b") || mode.equals("all")) {
-                if (verbose) System.out.println("\n=== TYPE-1b: Hamiltonian Scaffold ===\n");
-
-                if (hamiltonianStore.exists(HAMILTONIAN_ID)) {
-                    if (verbose) {
-                        System.out.println("Hamiltonian already exists: " + HAMILTONIAN_ID);
-                        System.out.println("  Delete " + appCtx.getWorkspace().hamiltonianFile(HAMILTONIAN_ID) + " to re-scaffold.");
-                    }
-                } else {
-                    appCtx.getCecWorkflow().scaffoldFromClusterData(HAMILTONIAN_ID, elements, structure, model);
-                    if (verbose) {
-                        System.out.println("Saved: " + appCtx.getWorkspace().hamiltonianFile(HAMILTONIAN_ID));
-                        System.out.println("  -> Edit hamiltonian.json to add real ECI values, then run type2.");
-                    } else {
-                        System.out.println("Hamiltonian scaffolded.");
-                    }
-                }
             }
 
             // ── TYPE-2: Thermodynamic Calculation (temperature scan) ─────────
@@ -274,12 +258,54 @@ public class Main {
     // Sub-commands
     // =========================================================================
 
+    private static void printHelp() {
+        System.out.println(
+                "CE Thermodynamics Workbench (expMCS) CLI\n" +
+                "\n" +
+                "Usage:\n" +
+                "  <mode> [elements] [structure] [model] [--verbose|-v] [--engine MCS]\n" +
+                "\n" +
+                "Modes:\n" +
+                "  calc_min            Single-point MC calculation (run 'calc_min --help' for options)\n" +
+                "  view                Print stored Hamiltonian CEC terms (a, b)\n" +
+                "  type1a              Cluster/orbit identification only\n" +
+                "  type2               Equiatomic MC calculation at 1000 K\n" +
+                "  all                 Run type1a + type2 (default when no args: all Nb-Ti BCC_B2 T)\n" +
+                "  api                 JSON stdin/stdout calculation endpoint (run 'api --help')\n" +
+                "  ternary_grid        JSON stdin/stdout ternary isothermal grid (run 'ternary_grid --help')\n" +
+                "  quaternary_square   JSON stdin/stdout quaternary square scan (run 'quaternary_square --help')\n" +
+                "  --help, -h, help    Show this help message\n" +
+                "\n" +
+                "Examples:\n" +
+                "  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5\n" +
+                "  calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S L=8 nEquil=1000 nAvg=2000\n" +
+                "  view Nb-Ti-V-Zr BCC_A2 T_CVCF\n" +
+                "\n" +
+                "JVM options:\n" +
+                "  -Dexpmcs.tempEciPolicy=ALLOW_LINEAR|STRICT_STATIC|STATIC_A_ONLY\n" +
+                "\n" +
+                "Other Gradle tasks:\n" +
+                "  runWeb              Local web visual viewer\n" +
+                "  runMcp              Stdio MCP JSON-RPC 2.0 server for AI agents");
+    }
+
+    private static void printCalcMinUsage(java.io.PrintStream out) {
+        out.println(
+                "Usage: calc_min <elements> <structure> <model> <temp> <El>=<x> [<El>=<x> ...] [G|H|S] [--verbose]\n" +
+                "                 [--engine MCS] [L=<n>] [nEquil=<n>] [nAvg=<n>]\n" +
+                "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5\n" +
+                "  e.g.  calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S\n" +
+                "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 --engine MCS L=8 nEquil=1000 nAvg=2000\n" +
+                "  Model must be the bare model name (e.g. 'T'); the '_CVCF' suffix is applied internally.\n" +
+                "  Any element may be omitted; its fraction is derived as 1 - sum(given).");
+    }
+
     private static void viewHamiltonian(ExpMcsContext appCtx, String elements, String structure, String model) {
         SystemId system = new SystemId(elements, structure, model);
         String hamiltonianId = system.hamiltonianId();
 
         try {
-            CECEntry entry = appCtx.getCecWorkflow().loadAndValidateCEC(null, hamiltonianId);
+            CECEntry entry = appCtx.getHamiltonianStore().load(hamiltonianId);
 
             System.out.println("\n=== HAMILTONIAN: " + hamiltonianId + " ===");
             System.out.println("Elements: " + entry.elements
@@ -309,6 +335,11 @@ public class Main {
                                    double temp, Map<String, Double> composition, Property requestedProp,
                                    EngineConfig engine, CalculationService.McsParams mcsParams) {
         try {
+            if (model.toUpperCase().endsWith("_CVCF")) {
+                throw new IllegalArgumentException(
+                        "model must be the bare model name (e.g. 'T'), not '" + model
+                        + "'. The _CVCF suffix is applied internally to the stored Hamiltonian ID.");
+            }
             CalculationService service = appCtx.getCalculationService();
             Consumer<String> sink = verbose ? System.out::println : null;
 

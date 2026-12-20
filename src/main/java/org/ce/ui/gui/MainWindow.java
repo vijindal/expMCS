@@ -2,7 +2,6 @@ package org.ce.ui.gui;
 
 import org.ce.calculation.QuantityDescriptor;
 import org.ce.model.ProgressEvent;
-import org.ce.model.hamiltonian.CECEntry;
 
 import javax.swing.*;
 import java.awt.*;
@@ -75,29 +74,32 @@ public class MainWindow extends JFrame {
         appCtx.setLogSink(logSink);
 
         java.util.function.Consumer<String> statusSink = this::postStatus;
-        java.util.function.BiConsumer<CECEntry, CECEntry> cecResultSink = outputPanel::showCECResult;
-        java.util.function.Function<CECEntry, Boolean> cecEditApplySink = outputPanel::applyCECEdits;
         java.util.function.Consumer<Object> resultSink = result -> {
+            org.ce.model.mcs.MCSGeometry geo = appCtx.getCalculationService().getCachedMcsGeometry();
+            org.ce.model.ModelSession activeSession = context.getActiveSession();
+            java.util.List<String> elems = activeSession != null
+                    ? activeSession.elements()
+                    : (context.hasSystem() ? context.getSystem().elementList() : java.util.List.of());
             switch (result) {
                 case org.ce.calculation.CalculationResult.Single s -> {
-                    outputPanel.showResult(s.value());
+                    outputPanel.showResult(s.value(), geo, elems);
                 }
                 case org.ce.calculation.CalculationResult.Grid g -> {
                     java.util.List<java.util.List<org.ce.model.ThermodynamicResult>> grid = g.values();
                     if (grid.size() == 1 && grid.get(0).size() == 1) {
-                        outputPanel.showResult(grid.get(0).get(0));
+                        outputPanel.showResult(grid.get(0).get(0), geo, elems);
                     } else if (grid.size() == 1) {
                         java.util.List<org.ce.model.ThermodynamicResult> row = grid.get(0);
                         boolean tVaries = row.size() > 1 &&
                                 Math.abs(row.get(0).temperature - row.get(row.size()-1).temperature) > 1e-3;
-                        outputPanel.showLineScanResult(row, tVaries ? "T" : "X");
+                        outputPanel.showLineScanResult(row, tVaries ? "T" : "X", geo, elems);
                         logSink.accept("\n" + org.ce.calculation.ResultFormatter.table(row));
                     } else if (!grid.isEmpty() && grid.get(0).size() == 1) {
                         java.util.List<org.ce.model.ThermodynamicResult> col = grid.stream()
                                 .map(r -> r.get(0)).toList();
                         boolean tVaries = col.size() > 1 &&
                                 Math.abs(col.get(0).temperature - col.get(col.size()-1).temperature) > 1e-3;
-                        outputPanel.showLineScanResult(col, tVaries ? "T" : "X");
+                        outputPanel.showLineScanResult(col, tVaries ? "T" : "X", geo, elems);
                         logSink.accept("\n" + org.ce.calculation.ResultFormatter.table(col));
                     } else {
                         outputPanel.showMapResult(grid);
@@ -113,14 +115,11 @@ public class MainWindow extends JFrame {
         };
 
         // ── parameter panels (go into the explorer) ───────────────────────────
-        DataPreparationPanel dataPrepPanel = new DataPreparationPanel(
-                appCtx, context, statusSink);
-
-        CECManagementPanel cecPanel = new CECManagementPanel(
-                appCtx, context, statusSink, cecResultSink, cecEditApplySink);
-
         DynamicCalculationPanel calcPanel = new DynamicCalculationPanel(
                 appCtx, context, statusSink, logSink, resultSink, chartSink, clearOutputSink, quantityModel);
+
+        SemiGrandPanel sgmcPanel = new SemiGrandPanel(
+                appCtx, context, statusSink, logSink, resultSink, chartSink, clearOutputSink);
 
         TernaryPlotPanel ternaryPanel = new TernaryPlotPanel(appCtx, context, statusSink, logSink,
                 outputPanel::showTernaryPlot, outputPanel::showTernaryError);
@@ -130,11 +129,10 @@ public class MainWindow extends JFrame {
 
         // ── explorer panel ────────────────────────────────────────────────────
         explorerPanel = new ExplorerPanel();
-        explorerPanel.addCard(dataPrepPanel, 0);
-        explorerPanel.addCard(cecPanel,      1);
-        explorerPanel.addCard(calcPanel,     2);
-        explorerPanel.addCard(ternaryPanel,  3);
-        explorerPanel.addCard(squarePanel,   4);
+        explorerPanel.addCard(calcPanel,     0);
+        explorerPanel.addCard(sgmcPanel,     1);
+        explorerPanel.addCard(ternaryPanel,  2);
+        explorerPanel.addCard(squarePanel,   3);
 
         // ── activity bar ──────────────────────────────────────────────────────
         Runnable[] navCallbacks = {
@@ -142,7 +140,6 @@ public class MainWindow extends JFrame {
             () -> navigate(1),
             () -> navigate(2),
             () -> navigate(3),
-            () -> navigate(4),
         };
         activityBar = new ActivityBar(navCallbacks);
 
@@ -177,7 +174,7 @@ public class MainWindow extends JFrame {
         add(centre,    BorderLayout.CENTER);
         add(statusBar, BorderLayout.SOUTH);
 
-        navigate(2);    // start on Thermodynamics panel
+        navigate(0);    // start on MCS panel
     }
 
     // =========================================================================

@@ -39,7 +39,7 @@ public class HeaderBar extends JPanel {
         setLayout(new BorderLayout(0, 0));
         setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(0x000000)));
 
-        JLabel titleLabel = new JLabel("  CE WORKBENCH");
+        JLabel titleLabel = new JLabel("  expMCS  —  CLUSTER EXPANSION MONTE CARLO");
         titleLabel.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 12));
         titleLabel.setForeground(TEXT_TITLE);
         titleLabel.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));

@@ -10,9 +10,9 @@ import java.util.List;
 /**
  * VS Code-style thin activity bar (left strip).
  *
- * <p>Shows three step icons — Data Prep, Hamiltonian, Calculate. Clicking an icon
- * fires the corresponding navigation callback and highlights the active item with
- * a blue left accent bar.</p>
+ * <p>Shows four simulation icons — MCS, Semi-Grand, Ternary, and Quaternary Square.
+ * Clicking an icon fires the corresponding navigation callback and highlights the
+ * active item with a blue left accent bar.</p>
  *
  * <p>Visual spec:</p>
  * <ul>
@@ -34,9 +34,8 @@ public class ActivityBar extends JPanel {
 
     // ── step definitions: { badge, short label } ──────────────────────────────
     private static final String[][] ITEMS = {
-        { "1a", "Data Prep"  },
-        { "1b", "Hamilt."    },
-        { "TH", "Thermo"     },
+        { "MC", "MCS"        },
+        { "SG", "Semi-Gd"    },
         { "TP", "Ternary"    },
         { "QS", "Quat.Sq."   },
     };
