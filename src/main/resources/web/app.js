@@ -131,6 +131,7 @@ function checkInputs() {
   }
   const ts = parseTemps();
   if (!ts.length || ts.some(t => !Number.isFinite(t) || t < 50 || t > 10000)) return fail('Temperatures must be numbers between 50 and 10000 K.', $('tInput'));
+  if (new Set(ts).size !== ts.length) return fail('Temperatures must be distinct.', $('tInput'));
   if (remc && ts.length < 2) return fail('REMC needs at least 2 temperatures (use CMC for one).', $('tInput'));
   if (!remc && ts.length !== 1) return fail('CMC takes a single temperature.', $('tInput'));
   const x = compValues();

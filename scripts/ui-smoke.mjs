@@ -69,6 +69,9 @@ try {
   await val('tInput', '1000'); await val('modeSelect', 'remc_exact');
   await click('runBtn'); await sleep(250);
   check('REMC with one temperature is rejected', /at least 2/.test(await txt('errorBanner')));
+  await val('tInput', '800, 800'); await click('runBtn'); await sleep(250);
+  check('duplicate temperatures are rejected', /distinct/.test(await txt('errorBanner')));
+  await val('tInput', '1000');
   await val('modeSelect', 'cmc'); await val('lInput', '99'); await click('runBtn'); await sleep(250);
   check('L out of range is rejected', /L must be a whole number between/.test(await txt('errorBanner')));
   await val('lInput', '4');

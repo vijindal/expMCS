@@ -255,6 +255,11 @@ public final class ExpMcsWebServer {
                                 Double.NaN, stats.stdHmixPerSite(), stats.heatCapacity(), null, r.getAvgCFs(), stats.stdCFs()));
                     }
                     List<ThermodynamicResult> ti = ThermodynamicIntegrator.integrateTemperatureScan(pts);
+                    {
+                        List<MCResult> rr = new ArrayList<>();
+                        for (var o : remc.replicas()) rr.add(o.result());
+                        addConvergenceWarnings(warnings, rr, statsList);
+                    }
                     int pick = 0;
                     double bestDist = Double.POSITIVE_INFINITY;
                     for (int i = 0; i < ti.size(); i++) {
@@ -316,6 +321,7 @@ public final class ExpMcsWebServer {
                     if (job.lite) { job.traceInit(new double[]{T}, nEquil, nEquil + nAvg, "sweep", geo.nSites()); runner.setUpdateStride(1); }
                     var run = runner.run(comp, nEquil, nAvg, seed, null, job.mcListener(nEquil, nAvg), job::isCancelled);
                     var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(run.result, PhysicsConstants.R_GAS);
+                    addConvergenceWarnings(warnings, List.of(run.result), List.of(stats));
                     if (job.lite) {
                         Map<String, Object> pt = new LinkedHashMap<>();
                         pt.put("T", T);
@@ -539,6 +545,56 @@ public final class ExpMcsWebServer {
     static void validateTemperatures(double[] t) {
         if (t.length < 2) throw new IllegalArgumentException("REMC needs at least 2 temperatures.");
         for (double v : t) if (!(v >= 50 && v <= 10000)) throw new IllegalArgumentException("Temperatures must be between 50 and 10000 K (got " + v + ").");
+        double[] sorted = t.clone();
+        java.util.Arrays.sort(sorted);
+        for (int i = 1; i < sorted.length; i++)
+            if (sorted[i] == sorted[i - 1]) throw new IllegalArgumentException("Temperatures must be distinct (" + sorted[i] + " K appears twice).");
+    }
+
+    // ------------------------------------------------------------------
+    // Convergence checks (data-driven; added to the result's warnings)
+    // ------------------------------------------------------------------
+
+    static final double DRIFT_Z_LIMIT = 4.0;
+    static final int    MIN_N_EFF = 20;
+
+    /**
+     * Drift statistic for the averaging series: |mean(first half) - mean(second half)| in units of
+     * the standard error of that difference, with the error inflated by the integrated
+     * autocorrelation time. Large values mean the energy was still relaxing while being averaged.
+     */
+    static double driftZ(double[] x, double tauInt) {
+        int n = x.length, h = n / 2;
+        if (h < 4) return 0.0;
+        double m1 = 0, m2 = 0;
+        for (int i = 0; i < h; i++) { m1 += x[i]; m2 += x[n - h + i]; }
+        m1 /= h; m2 /= h;
+        double mean = 0; for (double v : x) mean += v; mean /= n;
+        double s2 = 0; for (double v : x) s2 += (v - mean) * (v - mean); s2 /= (n - 1);
+        if (!(s2 > 0)) return 0.0;
+        double g = 2.0 * Math.max(0.5, Double.isFinite(tauInt) ? tauInt : 0.5);
+        return Math.abs(m1 - m2) / Math.sqrt(2.0 * s2 * g / h);
+    }
+
+    private static String tList(List<Double> ts) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ts.size(); i++) sb.append(i > 0 ? ", " : "").append(Math.round(ts.get(i)));
+        return sb + " K";
+    }
+
+    static void addConvergenceWarnings(List<String> warnings, List<MCResult> results,
+                                       List<TimeSeriesAnalyzer.StatsSummary> stats) {
+        List<Double> drifting = new ArrayList<>(), fewSamples = new ArrayList<>();
+        for (int i = 0; i < results.size(); i++) {
+            var r = results.get(i); var st = stats.get(i);
+            double[] h = r.getSeriesHmix();
+            if (h != null && driftZ(h, st.tauInt()) > DRIFT_Z_LIMIT) drifting.add(r.getTemperature());
+            if (st.nEff() < MIN_N_EFF) fewSamples.add(r.getTemperature());
+        }
+        if (!drifting.isEmpty())
+            warnings.add("Energy still drifting during averaging at " + tList(drifting) + " — probably not equilibrated. Increase equilibration sweeps.");
+        if (!fewSamples.isEmpty())
+            warnings.add("Few independent samples (N_eff < " + MIN_N_EFF + ") at " + tList(fewSamples) + " — error bars are unreliable. Increase averaging sweeps.");
     }
 
     private Map<String, Object> assemblePayload(
