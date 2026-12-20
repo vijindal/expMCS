@@ -63,6 +63,8 @@ body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow
 .banner { font-size: 12px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border); }
 .banner.warn { background: var(--warn-bg); color: var(--warn-fg); }
 .banner.err { background: var(--err-bg); color: var(--err-fg); }
+.side .banner { line-height: 1.35; }
+.ctrl.bad, .comp input.bad { border-color: var(--err-fg); box-shadow: 0 0 0 1px var(--err-fg); }
 
 .trace-wrap { position: relative; }
 #traceCanvas { height: 250px; }

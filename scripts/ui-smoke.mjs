@@ -70,14 +70,17 @@ try {
   await click('runBtn'); await sleep(250);
   check('REMC with one temperature is rejected', /at least 2/.test(await txt('errorBanner')));
   await val('modeSelect', 'cmc'); await val('lInput', '99'); await click('runBtn'); await sleep(250);
-  check('L out of range is rejected', /L must be between/.test(await txt('errorBanner')));
+  check('L out of range is rejected', /L must be a whole number between/.test(await txt('errorBanner')));
   await val('lInput', '4');
   await ev(`document.querySelector('#compGrid input').value='0.8'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
   check('last composition is derived', (await ev(`document.querySelector('#compGrid input:disabled').value`)) === '0.2');
   await ev(`document.querySelector('#compGrid input').value='1.5'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
   await click('runBtn'); await sleep(250);
   check('bad composition is rejected', /Mole fractions/.test(await txt('errorBanner')));
-  await ev(`document.querySelector('#compGrid input').value='0.5'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
+  check('error banner sits in the input column', await ev(`!!document.querySelector('.side #errorBanner')`));
+  check('offending composition field is highlighted', (await ev(`document.querySelectorAll('#compGrid input.bad').length`)) >= 1);
+  await ev(`document.querySelector('#compGrid input').value='0.5'; document.querySelector('#compGrid input').dispatchEvent(new Event('input', {bubbles:true}));`);
+  check('editing an input clears the error and highlight', (await hidden('errorBanner')) && (await ev(`document.querySelectorAll('.side .bad').length`)) === 0);
 
   // ---- live trace + Stop (long REMC) ----
   await val('modeSelect', 'remc_exact'); await val('tInput', '800, 1000, 1400'); await val('lInput', '6'); await val('eqInput', '2000'); await val('avInput', '2000');
@@ -90,6 +93,7 @@ try {
   await waitFor(`document.getElementById('runStatus').textContent==='Stopped.'`, 3000, 'Stopped.');
   check('Stop answers within 3 s', true, (Date.now() - t0) + ' ms');
   check('Run restored after Stop', (await txt('runBtn')) === 'Run');
+  check('Summary marks the stopped run as partial', /partial/.test(await txt('summaryMeta')) && /not computed/.test(await txt('summaryBody')), await txt('summaryMeta'));
 
   // ---- full small REMC run ----
   await val('lInput', '4'); await val('eqInput', '40'); await val('avInput', '80'); await click('runBtn');

@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 
 let systems = [];
 let state = null;            // last result payload (+ lazily attached blocks: order fields, supercell, xyz, diffraction)
+let runEnd = null;          // null while idle/running; 'done' | 'stopped' | 'failed' after a run
 let trace = null;            // live energy trace: {temps, nEq, total, xLabel, steps, eq, E[replica][]}
 let rep = 0;                 // selected replica index (ascending T)
 let sqMode = 'neutron';
@@ -115,27 +116,38 @@ function applyMode() {
   $('tLabel').textContent = remc ? 'TEMPERATURES (K, ≥ 2)' : 'TEMPERATURE (K)';
   $('tInput').value = tVals[remc ? 'remc_exact' : 'cmc'];
 }
+function clearErrors() {
+  setBanner('errorBanner', null);
+  document.querySelectorAll('.side .bad').forEach(el => el.classList.remove('bad'));
+}
+// Returns an error message (and highlights the offending fields) or null.
 function checkInputs() {
   const remc = $('modeSelect').value.startsWith('remc');
-  for (const [id, name, lo, hi] of [['lInput', 'L', 2, 12], ['eqInput', 'Equilibration sweeps', 10, 5000], ['avInput', 'Averaging sweeps', 10, 5000]]) {
+  const fail = (msg, ...els) => { els.forEach(el => el && el.classList.add('bad')); if (els[0]) els[0].focus(); return msg; };
+  for (const [id, name, lo, hi, int] of [['lInput', 'L', 2, 12, true], ['eqInput', 'Equilibration sweeps', 10, 5000, true], ['avInput', 'Averaging sweeps', 10, 5000, true]]) {
     const v = Number($(id).value);
-    if ($(id).value === '' || !Number.isFinite(v) || v < lo || v > hi) return `${name} must be between ${lo} and ${hi}.`;
+    if ($(id).value === '' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v)))
+      return fail(`${name} must be a whole number between ${lo} and ${hi}.`, $(id));
   }
   const ts = parseTemps();
-  if (!ts.length || ts.some(t => !Number.isFinite(t) || t < 50 || t > 10000)) return 'Temperatures must be numbers between 50 and 10000 K.';
-  if (remc && ts.length < 2) return 'REMC needs at least 2 temperatures.';
-  if (!remc && ts.length !== 1) return 'CMC takes a single temperature.';
+  if (!ts.length || ts.some(t => !Number.isFinite(t) || t < 50 || t > 10000)) return fail('Temperatures must be numbers between 50 and 10000 K.', $('tInput'));
+  if (remc && ts.length < 2) return fail('REMC needs at least 2 temperatures (use CMC for one).', $('tInput'));
+  if (!remc && ts.length !== 1) return fail('CMC takes a single temperature.', $('tInput'));
   const x = compValues();
-  if (x.some(v => !Number.isFinite(v) || v < -1e-9 || v > 1)) return 'Mole fractions must be between 0 and 1 and sum to 1.';
+  if (x.some(v => !Number.isFinite(v) || v < -1e-9 || v > 1)) {
+    const ins = [...$('compGrid').querySelectorAll('input')];
+    const last = x[x.length - 1];
+    return fail(`Mole fractions must be between 0 and 1 and sum to 1 (${ins.length ? $('compGrid').querySelectorAll('label')[ins.length - 1].textContent : 'last'} = ${Number.isFinite(last) ? +last.toFixed(4) : '—'}).`, ...ins.slice(0, -1));
+  }
   return null;
 }
 
 // ------------------------------------------------------------------ run
 async function run() {
   if (activeJob) { cancelJob(); return; }
-  setBanner('errorBanner', null); setBanner('warnBanner', null);
+  clearErrors(); setBanner('warnBanner', null);
   const bad = checkInputs();
-  if (bad) { setBanner('errorBanner', bad); return; }
+  if (bad) { setBanner('errorBanner', bad); $('runStatus').textContent = ''; return; }
   const mode = $('modeSelect').value, ts = parseTemps();
   const body = {
     systemId: $('systemSelect').value, mode, composition: compValues().map(v => Math.max(0, v)),
@@ -143,7 +155,7 @@ async function run() {
     nEquil: Number($('eqInput').value), nAvg: Number($('avInput').value),
   };
   if (mode.startsWith('remc')) body.temperatures = ts;
-  lastInputs = body; state = null; trace = null; cache = {};
+  lastInputs = body; state = null; trace = null; cache = {}; runEnd = null;
   setRunning(true); setBar(-1);
   $('runStatus').textContent = 'Starting…';
   refreshAll();
@@ -152,10 +164,10 @@ async function run() {
     state = data; state.inputs = body;
     if (trace) rep = Math.min(rep, trace.temps.length - 1);
     setBanner('warnBanner', (data.warnings && data.warnings.length) ? data.warnings.join(' · ') : null);
-    $('runStatus').textContent = 'Done.';
+    $('runStatus').textContent = 'Done.'; runEnd = 'done';
   } catch (e) {
-    if (e.message === 'Cancelled') $('runStatus').textContent = 'Stopped.';
-    else { setBanner('errorBanner', e.message); $('runStatus').textContent = ''; }
+    if (e.message === 'Cancelled') { $('runStatus').textContent = 'Stopped.'; runEnd = 'stopped'; }
+    else { setBanner('errorBanner', e.message); $('runStatus').textContent = ''; runEnd = 'failed'; }
   } finally {
     setRunning(false);
     refreshAll();
@@ -253,9 +265,11 @@ function renderSummary() {
     $('summaryMeta').textContent = `${MODE_LABEL[state.mode] || state.mode} · T = ${fmtInt(row.T)} K · x = [${x}] · L = ${state.L} (${state.nSites} sites) · seed ${state.inputs.seed}`;
   } else if (trace && trace.steps.length) {
     const m = liveMean();
-    rows = [['H<sub>mix</sub> (running ⟨E⟩)', Number.isFinite(m) ? fmtDec(m, 1) : 'equilibrating…', '', 'J/mol'],
-      ['S, G, C<sub>v</sub>, τ<sub>int</sub>', 'after run', '', '']];
-    $('summaryMeta').textContent = 'running';
+    const ended = runEnd === 'stopped' || runEnd === 'failed';
+    rows = [[ended ? 'H<sub>mix</sub> (partial ⟨E⟩)' : 'H<sub>mix</sub> (running ⟨E⟩)',
+        Number.isFinite(m) ? fmtDec(m, 1) : (ended ? 'no averaging data' : 'equilibrating…'), '', 'J/mol'],
+      ['S, G, C<sub>v</sub>, τ<sub>int</sub>', ended ? 'not computed' : 'after run', '', '']];
+    $('summaryMeta').textContent = runEnd === 'stopped' ? 'stopped — partial' : runEnd === 'failed' ? 'failed — partial' : 'running';
   } else {
     rows = []; $('summaryMeta').textContent = '';
   }
@@ -391,7 +405,9 @@ async function init() {
 }
 
 function wire() {
-  $('systemSelect').onchange = () => { buildComposition(); setBanner('errorBanner', null); };
+  $('systemSelect').onchange = () => { buildComposition(); clearErrors(); };
+  document.querySelector('.side').addEventListener('input', clearErrors);
+  document.querySelector('.side').addEventListener('change', clearErrors);
   $('modeSelect').onchange = () => { tVals[tVals._cur || 'remc_exact'] = $('tInput').value; applyMode(); tVals._cur = $('modeSelect').value; };
   tVals._cur = 'remc_exact';
   $('tInput').addEventListener('input', () => { tVals[$('modeSelect').value.startsWith('remc') ? 'remc_exact' : 'cmc'] = $('tInput').value; });
