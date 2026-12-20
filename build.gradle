@@ -92,3 +92,43 @@ task runDebugCli(type: JavaExec) {
     ]
     args = ['all', 'Nb-Ti', 'BCC_A2', 'T_CVCF']
 }
+
+
+// ---------------------------------------------------------------------------
+// Native app image (double-click launcher, bundled JRE, no Java install needed)
+//   ./gradlew packageApp   ->   build/dist/expMCS/expMCS.exe  (Windows)
+// Uses the JDK's jpackage (app-image needs no WiX/installer tooling).
+// The workspace (data/CEWorkbench: cluster inputs + Hamiltonians) is bundled
+// and selected via -Dceworkbench.data, so the app works from any directory.
+// ---------------------------------------------------------------------------
+task jpackageInput(type: Copy) {
+    dependsOn jar
+    into layout.buildDirectory.dir('jpackage/input')
+    from(jar) // expMCS-<version>.jar
+    from(configurations.runtimeClasspath)
+    from('data/CEWorkbench') { into 'workspace' }
+}
+
+task packageApp(type: Exec) {
+    group = 'distribution'
+    description = 'Build a self-contained native app image with jpackage (build/dist/expMCS)'
+    dependsOn jpackageInput
+    def launcher = javaToolchains.launcherFor(java.toolchain).get()
+    def jpackage = launcher.metadata.installationPath.file(
+            System.getProperty('os.name').toLowerCase().contains('win') ? 'bin/jpackage.exe' : 'bin/jpackage')
+    def dest = layout.buildDirectory.dir('dist').get().asFile
+    def input = layout.buildDirectory.dir('jpackage/input').get().asFile
+    doFirst { delete new File(dest, 'expMCS') }
+    commandLine jpackage.asFile.absolutePath,
+            '--type', 'app-image',
+            '--name', 'expMCS',
+            '--app-version', project.version.toString(),
+            '--input', input.absolutePath,
+            '--main-jar', "${project.name}-${project.version}.jar",
+            '--main-class', 'org.ce.ExpMcs',
+            '--java-options', '-Dceworkbench.data=$APPDIR/workspace',
+            '--java-options', '-Xmx3g',
+            '--add-modules', 'java.base,java.logging,java.xml,java.desktop,jdk.httpserver,jdk.unsupported',
+            '--jlink-options', '--strip-debug --no-man-pages --no-header-files --compress zip-6',
+            '--dest', dest.absolutePath
+}

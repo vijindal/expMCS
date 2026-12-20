@@ -67,6 +67,7 @@ Requires **Java 25** (configured in `build.gradle` toolchain; Gradle wrapper inc
 
 ```bash
 ./gradlew runGui        # Desktop app window (one process; closes with the window). Headless server: runWeb
+./gradlew packageApp    # Self-contained app: build/dist/expMCS/expMCS.exe (bundled JRE + data, ~57 MB, double-click)
 ./gradlew runCli        # Run CLI (type1a | type2 | all | calc_min | view | api)
 ./gradlew test          # Run full JUnit 5 verification suite
 
