@@ -27,6 +27,19 @@ public class CECEvaluator {
 
     private static final double HIGH_T_WARN_K = 3000.0;
 
+    /**
+     * True when the linear form a + b·T is being pushed hard at {@code temperature}: some term has
+     * |b·T| &gt; |a|, or T exceeds {@link #HIGH_T_WARN_K}. Same rule as the evaluator's own warning,
+     * exposed so frontends can show it without re-deriving the thresholds.
+     */
+    public static boolean linearExtrapolationLikely(CECEntry cec, double temperature) {
+        if (cec == null || cec.cecTerms == null || !cec.hasTemperatureDependentTerms()) return false;
+        if (temperature > HIGH_T_WARN_K) return true;
+        for (CECEntry.CECTerm t : cec.cecTerms)
+            if (t != null && t.b != 0.0 && Math.abs(t.b * temperature) > Math.abs(t.a)) return true;
+        return false;
+    }
+
     private static TempTermPolicy defaultTempTermPolicy() {
         String prop = System.getProperty("expmcs.tempEciPolicy");
         if (prop == null || prop.isBlank()) return TempTermPolicy.ALLOW_LINEAR;

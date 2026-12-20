@@ -235,9 +235,7 @@ public final class ExpMcsWebServer {
                     int spe = Math.max(1, intVal(req, "sweepsPerExchange", 2));
                     int eqR = Math.max(5, nEquil / spe);
                     int avR = Math.max(10, nAvg / spe);
-                    if (session.cecEntry.hasTemperatureDependentTerms()) {
-                        warnings.add("Temperature-dependent CEC (b != 0): integrated S uses E(T)=a+b*T unless STATIC_A_ONLY is selected.");
-                    }
+                    addExtrapolationWarning(warnings, session.cecEntry, temps);
                     if (job.lite) job.traceInit(java.util.Arrays.stream(temps).sorted().toArray(), eqR, eqR + avR, "round", geo.nSites());
                     var remc = new ReplicaExchangeEngine(geo, PhysicsConstants.R_GAS, crit)
                             .run(session, temps, comp, eqR, avR, spe, seed, job::isCancelled, job.sink(0.0, 1.0, "REMC"));
@@ -300,6 +298,7 @@ public final class ExpMcsWebServer {
                             stats, remc.swapAcceptanceRate(), null, series, warnings,
                             mode.equals("remc_naive") ? "NAIVE_STATIC" : "EXACT_T_DEPENDENT");
                 } else if (mode.equals("sgmc") || mode.equals("vcsgc")) {
+                    addExtrapolationWarning(warnings, session.cecEntry, new double[]{T});
                     job.progress("Preparing Hamiltonian at " + Math.round(T) + " K…", -1);
                     MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
                     double effKappa = mode.equals("vcsgc") ? Math.max(0.0, kappa) : 0.0;
@@ -316,6 +315,7 @@ public final class ExpMcsWebServer {
                             stats, Double.NaN, effMu, List.of(), warnings,
                             mode.toUpperCase(Locale.ROOT));
                 } else {
+                    addExtrapolationWarning(warnings, session.cecEntry, new double[]{T});
                     job.progress("Preparing Hamiltonian at " + Math.round(T) + " K…", -1);
                     MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
                     if (job.lite) { job.traceInit(new double[]{T}, nEquil, nEquil + nAvg, "sweep", geo.nSites()); runner.setUpdateStride(1); }
@@ -583,6 +583,15 @@ public final class ExpMcsWebServer {
         if (!(s2 > 0)) return 0.0;
         double g = 2.0 * Math.max(0.5, Double.isFinite(tauInt) ? tauInt : 0.5);
         return Math.abs(m1 - m2) / Math.sqrt(2.0 * s2 * g / h);
+    }
+
+    /** Plain-language note when the ECIs' linear a + b·T form is being extrapolated at some of the temperatures. */
+    static void addExtrapolationWarning(List<String> warnings, org.ce.model.hamiltonian.CECEntry cec, double[] temps) {
+        List<Double> hot = new ArrayList<>();
+        for (double t : temps) if (CECEvaluator.linearExtrapolationLikely(cec, t)) hot.add(t);
+        if (!hot.isEmpty())
+            warnings.add("Temperature-dependent ECIs (a + b·T) are extrapolated linearly at " + tList(hot)
+                    + " — high-T energies and S, G may be distorted.");
     }
 
     private static String tList(List<Double> ts) {
