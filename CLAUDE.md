@@ -734,6 +734,6 @@ node scripts/ui-smoke.mjs
 ```
 
 Drives the real page in headless Edge/Chrome over the DevTools protocol (Node >= 22): input
-validation, progress + Stop, a full run, tab rendering, exports, theme, unsupported-file
-message, and zero console errors. Expect `RESULT: PASS`. Canvas plots are not pixel-checked.
+validation, live energy trace + Stop, a full REMC run, replica selector, lazy View-menu blocks,
+a CMC run, exports, and zero console errors. Expect `RESULT: PASS`. Canvas plots are not pixel-checked.
 

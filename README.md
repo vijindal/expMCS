@@ -1,8 +1,8 @@
 # expMCS — Enhanced Lattice Monte Carlo Workbench
 
-Research-grade Java/Swing framework for **enhanced lattice Monte Carlo (MC)** simulations of multicomponent alloy thermodynamics, chemical short-range order (SRO), long-range order (LRO), phase separation, clustering topology, and synthetic diffuse scattering.
+Research-grade Java framework for **enhanced lattice Monte Carlo (MC)** simulations of multicomponent alloy thermodynamics, chemical short-range order (SRO), long-range order (LRO), phase separation, clustering topology, and synthetic diffuse scattering.
 
-Supports both **Cluster Expansion (CVCF, orthogonal polynomial, and ATAT trigonometric site bases)** and **static multi-shell pairwise (`V_ij`) Hamiltonians**, with a pure 4-tab simulation UI (`MC`, `SG`, `TP`, `QS`) driven by stored or user-supplied CEC files (no database editing or scaffolding UI).
+Supports both **Cluster Expansion (CVCF, orthogonal polynomial, and ATAT trigonometric site bases)** and **static multi-shell pairwise (`V_ij`) Hamiltonians**, with a minimal run-first web UI (inputs, live energy trace, summary table, optional result blocks from a View menu) driven by stored CEC files; the CLI and JSON API accept user-supplied CEC files (no database editing or scaffolding UI).
 
 ---
 

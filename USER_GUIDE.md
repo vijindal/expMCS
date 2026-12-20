@@ -105,10 +105,28 @@ have interaction data included. For anything else you supply ECIs yourself.
 ```
 
 Opens a local page (default `http://localhost:8765`, loopback only; `--args="--port 9000 --no-open"` to change).
-Click **Quick Run** to run a Monte Carlo simulation (REMC, CMC, SGMC or VC-SGC), or drag and
-drop CLI JSON output, an `.xyz` snapshot, a CEC `hamiltonian.json`, or a BraWl `*_V_ijs.txt`
-file onto the page. Tabs: Order & 3D Supercell, Diffraction S(q), Curves (T / REMC).
-CSV, XYZ and PNG exports are in the tab bar.
+The window is built for one job: running an MCS calculation.
+
+- **Left column — inputs.** Hamiltonian (system dropdown in the header), ensemble, composition
+  (the last element is derived), temperatures, supercell size L, seed, equilibration and
+  averaging sweeps, and **Run** (it becomes **Stop** while a run is active).
+  - **REMC** (replica exchange, T-dependent ECI): a comma-separated temperature list, at least 2.
+  - **CMC** (canonical MC): one temperature.
+- **Top right — live energy trace.** Energy per site (J/mol) against sweep (CMC) or exchange
+  round (REMC), updated while the run is in progress. The equilibration phase is shaded and a
+  running mean is drawn. For REMC, a selector picks which temperature's replica is shown.
+- **Below — summary table.** ⟨H⟩, S, G, Cv, acceptance rate, τ_int, N_eff and swap rate, with
+  errors and units, one row per temperature. While running it shows the running ⟨E⟩.
+- **View ▾ — optional blocks**, computed on first use from the stored final configuration and
+  remembered between sessions: 1NN pair SRO (on by default), properties vs T (REMC), multipoint
+  SRO, cluster statistics, 3D supercell, diffraction S(q). They can be switched on and off after
+  the run without re-running.
+- **Export ▾** — JSON (inputs, summary, trace), trace CSV, series CSV, structure XYZ, trace PNG.
+
+The 3D supercell, SRO, cluster and diffraction blocks describe the **final configuration** of
+the selected replica (one snapshot); the summary table is averaged over all averaging sweeps.
+Only the last run is kept. SGMC, VC-SGC and V_ij runs are available through the CLI and JSON
+API but not in this window.
 
 ## Using the command line
 
