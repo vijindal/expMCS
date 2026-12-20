@@ -1,216 +1,45 @@
 const SPECIES_COLORS = ['#2563eb', '#d97706', '#059669', '#9333ea', '#dc2626', '#0891b2'];
-
-let systems = [];
-let state = null;
-let sqMode = 'neutron';
-let srcMode = 'cvcf';
-let uploadedCec = null;
-let uploadedVij = null;
-let visibleSp = [];
-let rotY = 0.55, rotX = 0.38, dragging = false, lx = 0, ly = 0;
-
 const $ = id => document.getElementById(id);
 
-function css(v, f) {
-  return getComputedStyle(document.body).getPropertyValue(v).trim() || f;
-}
+let systems = [];
+let state = null;            // last result payload (+ lazily attached blocks: order fields, supercell, xyz, diffraction)
+let trace = null;            // live energy trace: {temps, nEq, total, xLabel, steps, eq, E[replica][]}
+let rep = 0;                 // selected replica index (ascending T)
+let sqMode = 'neutron';
+let activeJob = null;
+let lastInputs = null;
+let cache = {};              // `${resultId}:${rep}:${source}` -> block payload
+let visibleSp = [];
+let rotY = 0.55, rotX = 0.38, dragging = false, lx = 0, ly = 0;
+let view = {};
+const tVals = { remc_exact: '900, 1273, 1800, 2800', cmc: '1273' };
+
+const BLOCKS = { sro: 'order', mp: 'order', clusters: 'order', struct: 'structure', diff: 'diffraction', curves: null };
+const CARD = { sro: 'blk-sro', curves: 'blk-curves', mp: 'blk-mp', clusters: 'blk-clusters', struct: 'blk-struct', diff: 'blk-diff' };
+
+const num = v => (typeof v === 'number' ? v : (v == null ? NaN : Number(v)));
+function css(v, f) { return getComputedStyle(document.body).getPropertyValue(v).trim() || f; }
+function fmt(v, d = 2) { v = num(v); return Number.isFinite(v) ? v.toFixed(d) : '—'; }
+function fmtInt(v) { v = num(v); return Number.isFinite(v) ? Math.round(v).toLocaleString() : '—'; }
+function fmtDec(v, d) { v = num(v); return Number.isFinite(v) ? v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }) : '—'; }
 
 function fit(canvas) {
   const dpr = window.devicePixelRatio || 1;
   const r = canvas.getBoundingClientRect();
-  const w = Math.max(120, Math.round(r.width));
-  const h = Math.max(80, Math.round(r.height));
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr; canvas.height = h * dpr;
-  }
+  const w = Math.max(120, Math.round(r.width)), h = Math.max(80, Math.round(r.height));
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h };
 }
 
-function fmt(v, d = 2) {
-  return (v === null || v === undefined || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
-}
-
 function setBanner(id, text) {
   const el = $(id);
-  if (!text) { el.classList.add('hidden'); el.textContent = ''; }
-  else { el.classList.remove('hidden'); el.textContent = text; }
+  if (!text) { el.classList.add('hidden'); el.textContent = ''; } else { el.classList.remove('hidden'); el.textContent = text; }
 }
 
-async function init() {
-  try {
-    const res = await fetch('/api/systems');
-    const data = await res.json();
-    systems = data.cvcfSystems || [];
-    const sel = $('systemSelect');
-    sel.innerHTML = systems.map(s => `<option value="${s.id}">${s.elements} · ${s.structure} (${s.numComp}c)</option>`).join('');
-    const def = systems.find(s => s.id.startsWith('Nb-Ti-V-Zr_'));
-    if (def) sel.value = def.id;
-    updateTempBadge();
-  } catch (e) {
-    setBanner('errorBanner', 'Failed to load systems: ' + e.message);
-  }
-  wireEvents();
-  animate();
-}
-
-function updateTempBadge() {
-  const s = systems.find(x => x.id === $('systemSelect').value);
-  const b = $('tempBadge');
-  if (s && s.hasTempTerms) { b.textContent = 'b ≠ 0 (T-dep)'; b.classList.remove('hidden'); }
-  else { b.classList.add('hidden'); }
-}
-
-function wireEvents() {
-  $('systemSelect').onchange = () => { updateTempBadge(); setBanner('errorBanner', null); };
-  $('openBtn').onclick = () => $('fileInput').click();
-  window.addEventListener('beforeunload', e => { if (activeJob) { e.preventDefault(); e.returnValue = ''; } });
-  $('drawerBtn').onclick = () => $('drawer').classList.toggle('hidden');
-  $('closeDrawerBtn').onclick = () => $('drawer').classList.add('hidden');
-
-  let cvcfVals = null;
-  $('srcCvcf').onclick = () => {
-    srcMode = 'cvcf';
-    if (cvcfVals) { ['lInput', 'tInput', 'eqInput', 'avInput'].forEach(id => $(id).value = cvcfVals[id]); cvcfVals = null; }
-    $('srcCvcf').classList.add('active'); $('srcVij').classList.remove('active');
-    $('cvcfFields').classList.remove('hidden'); $('vijFields').classList.add('hidden');
-  };
-  $('srcVij').onclick = () => {
-    srcMode = 'vij';
-    $('srcVij').classList.add('active'); $('srcCvcf').classList.remove('active');
-    $('vijFields').classList.remove('hidden'); $('cvcfFields').classList.add('hidden');
-    if (!cvcfVals) {
-      cvcfVals = {}; ['lInput', 'tInput', 'eqInput', 'avInput'].forEach(id => cvcfVals[id] = $(id).value);
-      $('lInput').value = Math.max(5, Number($('lInput').value) || 6);
-      $('tInput').value = 800; $('eqInput').value = 600; $('avInput').value = 400;
-    }
-    const sys = systems.find(x => x.id === $('systemSelect').value);
-    if (sys && $('vijElements').dataset.touched !== '1') $('vijElements').value = sys.elements.split('-').join(',');
-  };
-  $('modeSelect').onchange = () => {
-    $('kappaWrap').classList.toggle('hidden', $('modeSelect').value !== 'vcsgc');
-  };
-  $('vijElements').addEventListener('input', () => { $('vijElements').dataset.touched = '1'; });
-  $('vijFileInput').onchange = async e => {
-    const f = e.target.files[0];
-    if (f) { uploadedVij = await f.text(); $('runStatus').textContent = `Loaded ${f.name}`; }
-  };
-
-  $('runBtn').onclick = runSimulation;
-  ['lInput', 'tInput', 'eqInput', 'avInput', 'kappaInput', 'vijElements'].forEach(id =>
-    $(id).addEventListener('keydown', e => { if (e.key === 'Enter') runSimulation(); }));
-  $('clusterSpSelect').onchange = drawClusters;
-
-  $('sqNeutronBtn').onclick = () => {
-    sqMode = 'neutron';
-    $('sqNeutronBtn').classList.add('active'); $('sqXrayBtn').classList.remove('active');
-    drawDiffraction();
-  };
-  $('sqXrayBtn').onclick = () => {
-    sqMode = 'xray';
-    $('sqXrayBtn').classList.add('active'); $('sqNeutronBtn').classList.remove('active');
-    drawDiffraction();
-  };
-
-  document.querySelectorAll('.tab').forEach(btn => {
-    btn.onclick = () => {
-      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
-      $('tab-' + btn.dataset.tab).classList.remove('hidden');
-      renderAll();
-    };
-  });
-
-  // File drop & open
-  $('fileInput').onchange = e => e.target.files[0] && handleFile(e.target.files[0]);
-  window.addEventListener('dragover', e => { e.preventDefault(); $('dropOverlay').classList.remove('hidden'); });
-  window.addEventListener('dragleave', e => { if (e.relatedTarget === null) $('dropOverlay').classList.add('hidden'); });
-  window.addEventListener('drop', e => {
-    e.preventDefault(); $('dropOverlay').classList.add('hidden');
-    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
-  });
-
-  // Exports
-  $('exportCsvBtn').onclick = exportCsv;
-  $('exportXyzBtn').onclick = exportXyz;
-  $('exportPngBtn').onclick = exportPng;
-
-  // 3D rotation
-  const sc = $('supercellCanvas');
-  sc.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; $('autoSpin').checked = false; });
-  window.addEventListener('pointerup', () => dragging = false);
-  window.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    rotY += (e.clientX - lx) * 0.01;
-    rotX += (e.clientY - ly) * 0.01;
-    lx = e.clientX; ly = e.clientY;
-    drawSupercell();
-  });
-  window.addEventListener('resize', renderAll);
-}
-
-async function handleFile(file) {
-  const txt = await file.text();
-  setBanner('errorBanner', null);
-  try {
-    if (file.name.endsWith('.xyz')) {
-      loadXyzSnapshot(txt, file.name);
-    } else if (file.name.endsWith('.txt')) {
-      uploadedVij = txt;
-      $('srcVij').click();
-      $('drawer').classList.remove('hidden');
-      $('runStatus').textContent = `Loaded V_ij file: ${file.name}. Click Run & Visualize.`;
-    } else if (!file.name.endsWith('.json')) {
-      setBanner('errorBanner', `Unsupported file "${file.name}". Use a result .json, .xyz snapshot, CEC hamiltonian.json, or V_ij .txt.`);
-    } else if (file.name.endsWith('.json')) {
-      const obj = JSON.parse(txt);
-      if (obj.cecTerms) {
-        uploadedCec = obj;
-        $('drawer').classList.remove('hidden');
-        $('runStatus').textContent = `Loaded inline CEC (${obj.elements}). Click Run & Visualize.`;
-      } else if (obj.supercell || obj.sro || obj.series) {
-        applyPayload(obj);
-      } else {
-        setBanner('errorBanner', 'Unrecognized JSON format.');
-      }
-    }
-  } catch (e) {
-    setBanner('errorBanner', `Could not read "${file.name}": ${e.message}`);
-  }
-}
-
-function loadXyzSnapshot(text, name) {
-  const lines = text.trim().split(/\r?\n/);
-  const N = parseInt(lines[0], 10);
-  const atoms = [], elems = [];
-  let maxX = 1;
-  for (let i = 2; i < Math.min(lines.length, 2 + N); i++) {
-    const p = lines[i].trim().split(/\s+/);
-    if (p.length < 4) continue;
-    let si = elems.indexOf(p[0]);
-    if (si < 0) { si = elems.length; elems.push(p[0]); }
-    const x = parseFloat(p[1]), y = parseFloat(p[2]), z = parseFloat(p[3]);
-    maxX = Math.max(maxX, x, y, z);
-    atoms.push([x, y, z, si]);
-  }
-  const scale = maxX > 12 ? 3.2 : 1.0;
-  applyPayload({
-    mode: 'XYZ Snapshot',
-    elements: elems,
-    T: NaN, L: Math.round(maxX / scale),
-    kpi: {}, b2Lro: [], sro: {}, multipointSro: [], clusters: {}, series: [], warnings: [`Loaded ${name} (${atoms.length} atoms)`],
-    supercell: { L: Math.max(1, maxX / scale), elements: elems, atoms: atoms.map(a => [a[0]/scale, a[1]/scale, a[2]/scale, a[3]]) },
-    xyz: text
-  });
-}
-
-// ---- async jobs: live progress over SSE, cancellable ----
-let activeJob = null;
-
-/** Start a backend job; resolves with the result payload, rejects on error/cancel. */
-async function runJob(kind, body, onProgress) {
+// ------------------------------------------------------------------ jobs (SSE)
+async function runJob(kind, body, onProgress, onEvent) {
   const res = await fetch('/api/job/start?kind=' + kind, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const start = await res.json();
@@ -220,7 +49,6 @@ async function runJob(kind, body, onProgress) {
     const es = new EventSource('/api/job/events?id=' + id);
     let settled = false;
     const end = fn => { if (settled) return; settled = true; es.close(); activeJob = null; fn(); };
-    // Stop answers immediately in the UI; the backend stops at its next checkpoint.
     activeJob = { id, es, abort: () => end(() => reject(new Error('Cancelled'))) };
     es.onmessage = m => {
       const ev = JSON.parse(m.data);
@@ -228,246 +56,378 @@ async function runJob(kind, body, onProgress) {
       else if (ev.type === 'result') end(() => resolve(ev.data));
       else if (ev.type === 'cancelled') end(() => reject(new Error('Cancelled')));
       else if (ev.type === 'error') end(() => reject(new Error(ev.message)));
+      else if (!settled && onEvent) onEvent(ev);
     };
     es.onerror = () => end(() => reject(new Error('Lost connection to the backend.')));
   });
 }
-
 function cancelJob() {
   if (!activeJob) return;
   fetch('/api/job/cancel?id=' + activeJob.id, { method: 'POST' }).catch(() => {});
   activeJob.abort();
 }
-
-function setBar(barId, frac) {
-  const bar = $(barId);
+function setBar(frac) {
+  const bar = $('runBar');
   if (frac < 0) { bar.classList.add('indet'); bar.style.width = ''; }
   else { bar.classList.remove('indet'); bar.style.width = Math.round(frac * 100) + '%'; }
 }
-
-function setRunning(btn, running, idleLabel) {
-  btn.textContent = running ? 'Stop' : idleLabel;
-  btn.classList.toggle('stop', running);
-  btn.classList.toggle('primary', !running);
+function setRunning(on) {
+  const b = $('runBtn');
+  b.textContent = on ? 'Stop' : 'Run';
+  b.classList.toggle('stop', on); b.classList.toggle('primary', !on);
+  $('liveTag').classList.toggle('hidden', !on);
+  $('runProg').classList.toggle('hidden', !on);
 }
 
+// ------------------------------------------------------------------ inputs
+const curSystem = () => systems.find(s => s.id === $('systemSelect').value);
+const elementsOf = s => s.elements.split('-');
+
+function buildComposition() {
+  const s = curSystem(); if (!s) return;
+  const els = elementsOf(s), K = els.length;
+  $('compGrid').innerHTML = els.map((e, i) =>
+    `<div><label>${e}</label><input class="ctrl mono" data-i="${i}" ${i === K - 1 ? 'disabled' : ''} value="${(1 / K).toFixed(4)}"></div>`).join('');
+  $('compGrid').querySelectorAll('input:not(:disabled)').forEach(inp => inp.addEventListener('input', syncLastComp));
+  $('compHint').textContent = `${els[K - 1]} = 1 − Σ others`;
+  $('hamInfo').textContent = `${s.id.replace(/_CVCF$/, '')} · ${K} species`;
+  syncLastComp();
+}
+function compValues() {
+  const ins = [...$('compGrid').querySelectorAll('input')];
+  const xs = ins.slice(0, -1).map(i => Number(i.value));
+  const last = 1 - xs.reduce((a, b) => a + b, 0);
+  return [...xs, last];
+}
+function syncLastComp() {
+  const ins = [...$('compGrid').querySelectorAll('input')]; if (!ins.length) return;
+  const x = compValues(); ins[ins.length - 1].value = Number.isFinite(x[x.length - 1]) ? (+x[x.length - 1].toFixed(6)).toString() : '—';
+}
+function parseTemps() {
+  return $('tInput').value.split(/[\s,;]+/).filter(Boolean).map(Number);
+}
+function updateSiteInfo() {
+  const L = Number($('lInput').value);
+  $('siteInfo').textContent = Number.isInteger(L) && L >= 2 ? `${2 * L * L * L} sites` : '';
+}
+function applyMode() {
+  const remc = $('modeSelect').value.startsWith('remc');
+  $('tLabel').textContent = remc ? 'TEMPERATURES (K, ≥ 2)' : 'TEMPERATURE (K)';
+  $('tInput').value = tVals[remc ? 'remc_exact' : 'cmc'];
+}
 function checkInputs() {
-  const rng = [['lInput', 'L', 2, 12], ['tInput', 'T', 50, 10000], ['eqInput', 'Equilibration sweeps', 10, 5000], ['avInput', 'Averaging sweeps', 10, 5000]];
-  for (const [id, name, lo, hi] of rng) {
+  const remc = $('modeSelect').value.startsWith('remc');
+  for (const [id, name, lo, hi] of [['lInput', 'L', 2, 12], ['eqInput', 'Equilibration sweeps', 10, 5000], ['avInput', 'Averaging sweeps', 10, 5000]]) {
     const v = Number($(id).value);
-    if (!Number.isFinite(v) || $(id).value === '' || v < lo || v > hi) return `${name} must be between ${lo} and ${hi}.`;
+    if ($(id).value === '' || !Number.isFinite(v) || v < lo || v > hi) return `${name} must be between ${lo} and ${hi}.`;
   }
+  const ts = parseTemps();
+  if (!ts.length || ts.some(t => !Number.isFinite(t) || t < 50 || t > 10000)) return 'Temperatures must be numbers between 50 and 10000 K.';
+  if (remc && ts.length < 2) return 'REMC needs at least 2 temperatures.';
+  if (!remc && ts.length !== 1) return 'CMC takes a single temperature.';
+  const x = compValues();
+  if (x.some(v => !Number.isFinite(v) || v < -1e-9 || v > 1)) return 'Mole fractions must be between 0 and 1 and sum to 1.';
   return null;
 }
 
-async function runSimulation() {
+// ------------------------------------------------------------------ run
+async function run() {
   if (activeJob) { cancelJob(); return; }
-  setBanner('errorBanner', null);
+  setBanner('errorBanner', null); setBanner('warnBanner', null);
   const bad = checkInputs();
-  if (bad) { setBanner('errorBanner', bad); $('runStatus').textContent = 'Fix the inputs and run again.'; return; }
-  setRunning($('runBtn'), true, 'Run & Visualize');
-  $('runBtn').disabled = false;
-  $('runProg').classList.remove('hidden');
-  setBar('runBar', -1);
+  if (bad) { setBanner('errorBanner', bad); return; }
+  const mode = $('modeSelect').value, ts = parseTemps();
+  const body = {
+    systemId: $('systemSelect').value, mode, composition: compValues().map(v => Math.max(0, v)),
+    T: ts[0], L: Number($('lInput').value), seed: Number($('seedInput').value) || 0,
+    nEquil: Number($('eqInput').value), nAvg: Number($('avInput').value),
+  };
+  if (mode.startsWith('remc')) body.temperatures = ts;
+  lastInputs = body; state = null; trace = null; cache = {};
+  setRunning(true); setBar(-1);
   $('runStatus').textContent = 'Starting…';
+  refreshAll();
   try {
-    let kind = 'cvcf';
-    let body;
-    if (srcMode === 'vij') {
-      if (!uploadedVij) throw new Error('Select a BraWl *_V_ijs.txt file first.');
-      kind = 'vij';
-      const elems = $('vijElements').value.split(',').map(s => s.trim()).filter(Boolean);
-      body = {
-        vijText: uploadedVij, elements: elems, numComp: elems.length, nShells: 6,
-        L: Number($('lInput').value), T: Number($('tInput').value),
-        nEquil: Number($('eqInput').value), nAvg: Number($('avInput').value)
-      };
-    } else {
-      body = {
-        systemId: $('systemSelect').value,
-        inlineCec: uploadedCec,
-        mode: $('modeSelect').value,
-        tempPolicy: $('policySelect').value,
-        kappa: Number($('kappaInput').value),
-        L: Number($('lInput').value),
-        T: Number($('tInput').value),
-        nEquil: Number($('eqInput').value),
-        nAvg: Number($('avInput').value)
-      };
-    }
-    const data = await runJob(kind, body, (msg, frac) => {
-      $('runStatus').textContent = msg; setBar('runBar', frac);
-    });
-    applyPayload(data);
-    $('runStatus').textContent = `Done (${data.mode}, T=${fmt(data.T, 0)} K).`;
+    const data = await runJob('cvcf', body, (msg, frac) => { $('runStatus').textContent = msg; setBar(frac); }, onJobEvent);
+    state = data; state.inputs = body;
+    if (trace) rep = Math.min(rep, trace.temps.length - 1);
+    setBanner('warnBanner', (data.warnings && data.warnings.length) ? data.warnings.join(' · ') : null);
+    $('runStatus').textContent = 'Done.';
   } catch (e) {
-    if (e.message === 'Cancelled') { $('runStatus').textContent = 'Stopped.'; }
-    else { setBanner('errorBanner', e.message); $('runStatus').textContent = 'Error: ' + e.message; }
+    if (e.message === 'Cancelled') $('runStatus').textContent = 'Stopped.';
+    else { setBanner('errorBanner', e.message); $('runStatus').textContent = ''; }
   } finally {
-    setRunning($('runBtn'), false, 'Run & Visualize');
-    $('runProg').classList.add('hidden');
+    setRunning(false);
+    refreshAll();
   }
 }
 
-function applyPayload(data) {
-  state = data;
-  visibleSp = (data.elements || []).map(() => true);
-  $('emptyState').classList.add('hidden');
-  $('content').classList.remove('hidden');
-  setBanner('warnBanner', (data.warnings && data.warnings.length) ? data.warnings.join(' · ') : null);
-
-  const k = data.kpi || {};
-  $('kpiE').textContent = Number.isFinite(k.enthalpy) ? `${Math.round(k.enthalpy).toLocaleString()} J/mol` : '—';
-  $('kpiESub').textContent = Number.isFinite(k.stdEnthalpy) ? `σ = ±${fmt(k.stdEnthalpy, 1)} J/mol` : (data.mode || '');
-  if (Number.isFinite(k.entropy)) {
-    $('kpiS').textContent = `S = ${fmt(k.entropy, 3)}`;
-    $('kpiSSub').textContent = 'J/(mol·K)' + (Number.isFinite(k.gibbsEnergy) ? ` · G = ${Math.round(k.gibbsEnergy).toLocaleString()} J/mol` : '');
-  } else if (data.b2Lro && data.b2Lro.length) {
-    const maxEta = Math.max(...data.b2Lro);
-    $('kpiS').textContent = `η_max = ${fmt(maxEta, 3)}`;
-    $('kpiSSub').textContent = data.elements.map((e, i) => `${e} ${fmt(data.b2Lro[i], 2)}`).join(' · ');
-  } else {
-    $('kpiS').textContent = '—'; $('kpiSSub').textContent = '';
-  }
-
-  const s1 = data.sro && data.sro['1NN'];
-  if (s1 && s1.length) {
-    const strong = [...s1].sort((a, b) => Math.abs(b.alpha) - Math.abs(a.alpha))[0];
-    $('kpiA').textContent = `${data.elements[strong.i]}–${data.elements[strong.j]}: ${strong.alpha >= 0 ? '+' : ''}${fmt(strong.alpha, 3)}`;
-    $('kpiASub').textContent = strong.alpha < 0 ? 'Ordering tendency' : 'Clustering tendency';
-  } else {
-    $('kpiA').textContent = '—'; $('kpiASub').textContent = '';
-  }
-
-  const clKeys = Object.keys(data.clusters || {});
-  const sel = $('clusterSpSelect');
-  sel.innerHTML = clKeys.map(el => `<option value="${el}">${el}</option>`).join('');
-  if (clKeys.length) {
-    const c0 = data.clusters[clKeys[0]];
-    $('kpiP').textContent = c0.percolates ? 'Percolates' : 'Finite';
-    $('kpiPSub').textContent = `⟨s⟩_w = ${fmt(c0.weightAvgClusterSize, 1)}${Number.isFinite(k.tauInt) ? ' · τ=' + fmt(k.tauInt, 1) : ''}`;
-  } else {
-    $('kpiP').textContent = Number.isFinite(k.tauInt) ? `τ = ${fmt(k.tauInt, 1)}` : '—';
-    $('kpiPSub').textContent = Number.isFinite(k.swapRate) ? `Swap ${(100 * k.swapRate).toFixed(1)}%` : '';
-  }
-
-  // Species pills
-  buildSpeciesBar();
-
-  // Multipoint table
-  const mp = data.multipointSro || [];
-  $('mpBody').innerHTML = mp.length
-    ? mp.map(m => `<tr><td>${m.cfName}</td><td class="r">${fmt(m.probability, 5)}</td><td class="r muted">${fmt(m.reference, 5)}</td><td class="r" style="color:${m.alpha < 0 ? 'var(--order)' : 'var(--cluster)'}">${m.alpha >= 0 ? '+' : ''}${fmt(m.alpha, 4)}</td></tr>`).join('')
-    : '<tr><td colspan="4" class="muted">No C-matrix multipoint SRO in this dataset.</td></tr>';
-
-  // Series table
-  const ser = data.series || [];
-  $('swapMeta').textContent = Number.isFinite(k.swapRate) ? `REMC swap rate: ${(100 * k.swapRate).toFixed(1)}%` : '';
-  $('seriesBody').innerHTML = ser.length
-    ? ser.map(pt => `<tr><td>${fmt(pt.T, 0)}</td><td class="r">${fmt(pt.H, 1)}</td><td class="r">${fmt(pt.S, 3)}</td><td class="r">${fmt(pt.G, 1)}</td><td class="r">${fmt(pt.Cv, 2)}</td><td class="r">${fmt(pt.acceptRate * 100, 1)}%</td></tr>`).join('')
-    : '<tr><td colspan="6" class="muted">Run REMC to populate temperature-scan series.</td></tr>';
-
-  renderAll();
-}
-
-function buildSpeciesBar() {
-  const bar = $('speciesBar');
-  bar.innerHTML = '';
-  if (!state || !state.elements) return;
-  state.elements.forEach((el, i) => {
-    const b = document.createElement('button');
-    b.className = 'sp-pill' + (visibleSp[i] ? '' : ' off');
-    b.innerHTML = `<span class="sp-dot" style="background:${SPECIES_COLORS[i % SPECIES_COLORS.length]}"></span>${el}`;
-    b.onclick = () => { visibleSp[i] = !visibleSp[i]; buildSpeciesBar(); drawSupercell(); };
-    bar.appendChild(b);
-  });
-  const all = document.createElement('button');
-  all.className = 'sp-pill'; all.textContent = 'All'; all.style.marginLeft = 'auto';
-  all.onclick = () => { visibleSp = state.elements.map(() => true); buildSpeciesBar(); drawSupercell(); };
-  bar.appendChild(all);
-}
-
-function drawSupercell() {
-  const c = $('supercellCanvas');
-  if (!state || !state.supercell || !c.offsetParent) return;
-  const { ctx, w, h } = fit(c);
-  ctx.clearRect(0, 0, w, h);
-  const { L, atoms } = state.supercell;
-  const mid = (L - 0.5) / 2;
-  const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
-  const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
-  const scale = Math.min(w, h) * 0.62 / Math.max(1, L);
-
-  const proj = atoms.map(a => {
-    const x = a[0] - mid, y = a[1] - mid, z = a[2] - mid;
-    const x1 = x * cosY + z * sinY, z1 = -x * sinY + z * cosY;
-    const y2 = y * cosX - z1 * sinX, z2 = y * sinX + z1 * cosX;
-    const persp = (L * 2.2) / (L * 2.2 + z2);
-    return { sx: w/2 + x1 * scale * persp, sy: h/2 + y2 * scale * persp, z: z2, r: Math.max(2.5, (24 / Math.max(3, L)) * persp), sp: a[3] };
-  }).sort((a, b) => b.z - a.z);
-
-  for (const a of proj) {
-    if (!visibleSp[a.sp]) continue;
-    ctx.beginPath();
-    ctx.arc(a.sx, a.sy, a.r, 0, Math.PI * 2);
-    ctx.fillStyle = SPECIES_COLORS[a.sp % SPECIES_COLORS.length];
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.22)'; ctx.lineWidth = 0.6; ctx.stroke();
-  }
-}
-
-function drawSro() {
-  const c = $('sroCanvas');
-  if (!state || !c.offsetParent) return;
-  const { ctx, w, h } = fit(c);
-  ctx.clearRect(0, 0, w, h);
-  const els = state.elements || [], K = els.length;
-  const pairs = state.sro && state.sro['1NN'];
-  if (!pairs || !pairs.length) {
-    ctx.fillStyle = css('--muted', '#6b7280'); ctx.font = '12px sans-serif';
-    ctx.fillText('No 1NN SRO data', 16, 30); return;
-  }
-  const mat = Array.from({ length: K }, () => Array(K).fill(0));
-  let maxAbs = 0.25;
-  for (const p of pairs) { mat[p.i][p.j] = mat[p.j][p.i] = p.alpha; maxAbs = Math.max(maxAbs, Math.abs(p.alpha)); }
-  const padL = 32, padT = 22, cw = (w - padL - 10) / K, ch = (h - padT - 10) / K;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  for (let i = 0; i < K; i++) {
-    ctx.fillStyle = css('--muted', '#6b7280'); ctx.font = '12px sans-serif';
-    ctx.fillText(els[i], padL + i * cw + cw/2, 11);
-    ctx.fillText(els[i], 14, padT + i * ch + ch/2);
-    for (let j = 0; j < K; j++) {
-      const v = mat[i][j], t = Math.min(1, Math.abs(v) / maxAbs);
-      ctx.fillStyle = v < 0 ? `rgba(15,118,110,${0.12 + 0.78*t})` : v > 0 ? `rgba(217,119,6,${0.12 + 0.78*t})` : 'rgba(148,163,184,0.12)';
-      ctx.fillRect(padL + j*cw + 1, padT + i*ch + 1, cw - 2, ch - 2);
-      ctx.fillStyle = t > 0.55 ? '#fff' : css('--fg', '#1f2937');
-      ctx.font = '11px monospace';
-      ctx.fillText(i === j ? '—' : (v > 0 ? '+' : '') + v.toFixed(2), padL + j*cw + cw/2, padT + i*ch + ch/2);
+function onJobEvent(ev) {
+  if (ev.type === 'trace_init') {
+    trace = { temps: ev.temps, nEq: ev.nEq, total: ev.total, xLabel: ev.xLabel, steps: [], eq: [], E: ev.temps.map(() => []) };
+    const t0 = lastInputs.T;
+    rep = ev.temps.reduce((b, t, i) => Math.abs(t - t0) < Math.abs(ev.temps[b] - t0) ? i : b, 0);
+    $('repSel').innerHTML = ev.temps.map((t, i) => `<option value="${i}">T = ${fmtInt(t)} K</option>`).join('');
+    $('repSel').value = rep;
+    $('repSel').classList.toggle('hidden', ev.temps.length < 2);
+  } else if (ev.type === 'trace' && trace) {
+    for (const [step, eq, es] of ev.pts) {
+      trace.steps.push(step); trace.eq.push(eq);
+      es.forEach((e, k) => trace.E[k].push(e == null ? NaN : e));
     }
+    scheduleDraw();
   }
 }
 
-function drawClusters() {
-  const c = $('clusterCanvas');
-  if (!state || !c.offsetParent) return;
+let drawQueued = false;
+function scheduleDraw() {
+  if (drawQueued) return; drawQueued = true;
+  requestAnimationFrame(() => { drawQueued = false; drawTrace(); renderSummary(); });
+}
+
+// ------------------------------------------------------------------ trace plot
+function drawTrace() {
+  const c = $('traceCanvas');
   const { ctx, w, h } = fit(c);
   ctx.clearRect(0, 0, w, h);
-  const el = $('clusterSpSelect').value;
-  const cl = state.clusters && state.clusters[el];
-  if (!cl) { $('clusterMeta').textContent = ''; return; }
-  $('clusterMeta').textContent = `${el} atoms=${cl.totalSoluteAtoms} (of all sites) · clusters=${cl.clusterCount} · largest=${cl.largestClusterSize} · ⟨s⟩_w=${fmt(cl.weightAvgClusterSize, 2)} · percolates=${cl.percolates}`;
-  const entries = Object.entries(cl.sizeCounts || {}).slice(0, 10);
-  if (!entries.length) return;
-  const maxV = Math.max(...entries.map(e => e[1]));
-  const padL = 24, padB = 20, bw = (w - padL - 10) / entries.length;
-  entries.forEach(([sz, cnt], i) => {
-    const bh = (cnt / maxV) * (h - padB - 10);
-    ctx.fillStyle = css('--primary', '#0f766e');
-    ctx.fillRect(padL + i*bw + 3, h - padB - bh, bw - 6, bh);
-    ctx.fillStyle = css('--muted', '#6b7280'); ctx.font = '10.5px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(sz, padL + i*bw + bw/2, h - 7);
+  const empty = !trace || !trace.steps.length;
+  $('traceEmpty').classList.toggle('hidden', !empty);
+  $('traceMeta').textContent = trace ? `E per site (J/mol)${trace.temps.length < 2 ? ` · T = ${fmtInt(trace.temps[0])} K` : ''}` : '';
+  if (empty) return;
+  const ys = trace.E[rep], xs = trace.steps, total = trace.total, nEq = trace.nEq;
+  const fin = ys.filter(Number.isFinite);
+  let lo = Math.min(...fin), hi = Math.max(...fin);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const pL = 64, pR = 16, pT = 12, pB = 34, pw = w - pL - pR, ph = h - pT - pB;
+  const X = v => pL + v / total * pw, Y = v => pT + ph - (v - lo) / (hi - lo) * ph;
+  const fg = css('--muted', '#9ca3af'), bd = css('--border', '#2c3440');
+  ctx.font = '11px monospace';
+  ctx.fillStyle = bd; ctx.globalAlpha = 0.35; ctx.fillRect(X(0), pT, X(nEq) - X(0), ph); ctx.globalAlpha = 1;
+  const yt = niceTicks(lo, hi, 5), step = yt.length > 1 ? yt[1] - yt[0] : 1;
+  const dec = step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step)));
+  for (const v of yt) {
+    ctx.strokeStyle = bd; ctx.beginPath(); ctx.moveTo(pL, Y(v)); ctx.lineTo(pL + pw, Y(v)); ctx.stroke();
+    ctx.fillStyle = fg; ctx.textAlign = 'right'; ctx.fillText(fmtDec(v, dec), pL - 5, Y(v) + 4);
+  }
+  for (const v of niceTicks(0, total, 6)) { ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.fillText(tickLabel(v), X(v), pT + ph + 14); }
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.fillText(trace.xLabel, pL + pw / 2, h - 4);
+  ctx.textAlign = 'left'; ctx.fillText('equilibration', X(0) + 6, pT + 11); ctx.fillText('averaging', X(nEq) + 6, pT + 11);
+  ctx.strokeStyle = css('--primary', '#14b8a6'); ctx.lineWidth = 1.4; ctx.beginPath();
+  let started = false;
+  ys.forEach((v, i) => { if (!Number.isFinite(v)) return; const x = X(xs[i]), y = Y(v); if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y); });
+  ctx.stroke(); ctx.lineWidth = 1;
+  const m = liveMean();
+  if (Number.isFinite(m)) {
+    ctx.strokeStyle = css('--cluster', '#d97706'); ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(X(nEq), Y(m)); ctx.lineTo(pL + pw, Y(m)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = css('--cluster', '#d97706'); ctx.textAlign = 'right'; ctx.fillText(`⟨E⟩ = ${tickLabel(m)}`, pL + pw - 4, Y(m) - 5);
+  }
+}
+function liveMean() {
+  if (!trace) return NaN;
+  let s = 0, n = 0;
+  trace.E[rep].forEach((v, i) => { if (!trace.eq[i] && Number.isFinite(v)) { s += v; n++; } });
+  return n ? s / n : NaN;
+}
+
+// ------------------------------------------------------------------ summary
+const MODE_LABEL = { EXACT_T_DEPENDENT: 'REMC', NAIVE_STATIC: 'REMC (static ECI)', CMC: 'CMC' };
+function renderSummary() {
+  const body = $('summaryBody');
+  const row = state && state.series ? state.series[Math.min(rep, state.series.length - 1)] : null;
+  let rows;
+  if (row) {
+    const tau = num(row.tauInt);
+    rows = [
+      ['H<sub>mix</sub>', fmtDec(row.H, 1), fmtDec(row.stdH, 1), 'J/mol'],
+      ['S<sub>mix</sub>', fmtDec(row.S, 3), '', 'J/(mol·K)'],
+      ['G<sub>mix</sub>', fmtDec(row.G, 1), '', 'J/mol'],
+      ['C<sub>v</sub>', fmtDec(row.Cv, 3), '', 'J/(mol·K)'],
+      ['Acceptance', fmtDec(100 * num(row.acceptRate), 1), '', '%'],
+      ['τ<sub>int</sub>', fmtDec(tau, 1), '', trace ? trace.xLabel + 's' : 'steps'],
+      ['N<sub>eff</sub>', fmtInt(row.nEff), '', 'samples'],
+    ];
+    if (Number.isFinite(num(state.swapRate))) rows.push(['Swap acceptance', fmtDec(100 * num(state.swapRate), 1), '', '%']);
+    const x = state.inputs.composition.map(v => +v.toFixed(3)).join(', ');
+    $('summaryMeta').textContent = `${MODE_LABEL[state.mode] || state.mode} · T = ${fmtInt(row.T)} K · x = [${x}] · L = ${state.L} (${state.nSites} sites) · seed ${state.inputs.seed}`;
+  } else if (trace && trace.steps.length) {
+    const m = liveMean();
+    rows = [['H<sub>mix</sub> (running ⟨E⟩)', Number.isFinite(m) ? fmtDec(m, 1) : 'equilibrating…', '', 'J/mol'],
+      ['S, G, C<sub>v</sub>, τ<sub>int</sub>', 'after run', '', '']];
+    $('summaryMeta').textContent = 'running';
+  } else {
+    rows = []; $('summaryMeta').textContent = '';
+  }
+  body.innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td class="r">${r[1]}</td><td class="r">${r[2]}</td><td class="u">${r[3]}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No result yet.</td></tr>';
+}
+
+// ------------------------------------------------------------------ optional blocks
+function loadView() {
+  try { view = JSON.parse(localStorage.getItem('expmcs-view')) || { sro: true }; } catch { view = { sro: true }; }
+  document.querySelectorAll('[data-view]').forEach(cb => { cb.checked = !!view[cb.dataset.view]; });
+}
+async function fetchBlock(source) {
+  const key = `${state.resultId}:${rep}:${source}`;
+  if (!cache[key]) {
+    const res = await fetch(`/api/result/block?id=${state.resultId}&rep=${rep}&block=${source}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    cache[key] = data;
+  }
+  return cache[key];
+}
+async function updateBlocks() {
+  for (const k of Object.keys(CARD)) $(CARD[k]).classList.toggle('hidden', !view[k]);
+  if (!state) { clearBlocks(); return; }
+  const myRep = rep, myId = state.resultId;
+  for (const k of Object.keys(CARD)) {
+    if (!view[k]) continue;
+    try {
+      const src = BLOCKS[k];
+      if (src) {
+        const data = await fetchBlock(src);
+        if (!state || rep !== myRep || state.resultId !== myId) return;   // superseded
+        Object.assign(state, data);
+      }
+      renderBlock(k);
+    } catch (e) { setBanner('errorBanner', e.message); }
+  }
+}
+function clearBlocks() {
+  ['sroBody', 'mpBody', 'clusterMeta', 'speciesBar', 'sqCaption', 'shReadout'].forEach(id => { $(id).innerHTML = ''; });
+  ['hgCanvas', 'scvCanvas', 'clusterCanvas', 'supercellCanvas', 'sqCanvas', 'powderCanvas'].forEach(id => {
+    const c = $(id); c.getContext('2d').clearRect(0, 0, c.width, c.height);
   });
 }
+function renderBlock(k) {
+  if (!state) return;
+  const els = state.elements || [];
+  if (k === 'sro') {
+    const pairs = (state.sro && state.sro['1NN']) || [], K = els.length;
+    const mat = Array.from({ length: K }, () => Array(K).fill(null));
+    pairs.forEach(p => { mat[p.i][p.j] = mat[p.j][p.i] = p.alpha; });
+    $('sroBody').innerHTML = pairs.length
+      ? `<table><thead><tr><th></th>${els.map(e => `<th class="r">${e}</th>`).join('')}</tr></thead><tbody>${
+        els.map((e, i) => `<tr><td>${e}</td>${els.map((_, j) => `<td class="r">${i === j ? '<span class="muted">—</span>' : (mat[i][j] == null ? '' : (mat[i][j] > 0 ? '+' : '') + fmt(mat[i][j], 3))}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+      : '<span class="muted sm-txt">No 1NN SRO data.</span>';
+  } else if (k === 'mp') {
+    const mp = state.multipointSro || [];
+    $('mpBody').innerHTML = mp.length
+      ? mp.map(m => `<tr><td>${m.cfName}</td><td class="r">${fmt(m.probability, 5)}</td><td class="r muted">${fmt(m.reference, 5)}</td><td class="r">${m.alpha >= 0 ? '+' : ''}${fmt(m.alpha, 4)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="muted">No multipoint SRO in this dataset.</td></tr>';
+  } else if (k === 'clusters') {
+    const sel = $('clusterSpSelect'), keys = Object.keys(state.clusters || {}), prev = sel.value;
+    sel.innerHTML = keys.map(e => `<option value="${e}">${e}</option>`).join('');
+    if (keys.includes(prev)) sel.value = prev;
+    drawClusters();
+  } else if (k === 'struct') {
+    visibleSp = els.map((_, i) => visibleSp[i] !== false);
+    buildSpeciesBar(); drawSupercell();
+  } else if (k === 'diff') {
+    drawDiffraction();
+  } else if (k === 'curves') {
+    renderCurves();
+  }
+}
+function renderCurves() {
+  const ser = (state && state.series) || [];
+  $('curvesNote').classList.toggle('hidden', ser.length >= 2);
+  if (ser.length < 2) return;
+  const Ts = ser.map(s => num(s.T)), col = n => ser.map(s => num(s[n]));
+  drawLinePlot($('hgCanvas'), Ts, { label: 'J/mol', series: [{ name: 'H', y: col('H'), color: '#0f766e' }, { name: 'G', y: col('G'), color: '#2563eb' }] });
+  drawLinePlot($('scvCanvas'), Ts, { label: 'S  (J/mol·K)', series: [{ name: 'S', y: col('S'), color: '#059669' }] },
+    { label: 'Cv  (J/mol·K)', series: [{ name: 'Cv', y: col('Cv'), color: '#d97706' }] });
+}
+function refreshAll() { drawTrace(); renderSummary(); updateBlocks(); }
+
+// ------------------------------------------------------------------ export
+const ts = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+function download(name, content, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type })); a.download = name; a.click();
+}
+async function doExport(kind) {
+  const none = () => { $('runStatus').textContent = 'Nothing to export yet.'; };
+  if (kind === 'png') {
+    if (!trace) return none();
+    const a = document.createElement('a'); a.href = $('traceCanvas').toDataURL('image/png'); a.download = `expmcs_trace_${ts()}.png`; a.click(); return;
+  }
+  if (kind === 'trace') {
+    if (!trace) return none();
+    const head = `step,phase,${trace.temps.map(t => `E_per_site_J_per_mol_T${Math.round(t)}K`).join(',')}`;
+    const rows = trace.steps.map((s, i) => `${s},${trace.eq[i] ? 'equil' : 'avg'},${trace.E.map(e => e[i]).join(',')}`);
+    return download(`expmcs_trace_${ts()}.csv`, [head, ...rows].join('\n'), 'text/csv');
+  }
+  if (!state) return none();
+  if (kind === 'series') {
+    const rows = ['T_K,H_J_per_mol,stdH,S_J_per_mol_K,G_J_per_mol,Cv_J_per_mol_K,accept_rate,tau_int,n_eff',
+      ...state.series.map(p => [p.T, p.H, p.stdH, p.S, p.G, p.Cv, p.acceptRate, p.tauInt, p.nEff].map(v => fmt(v, 6)).join(','))];
+    return download(`expmcs_series_${ts()}.csv`, rows.join('\n'), 'text/csv');
+  }
+  if (kind === 'xyz') {
+    const data = await fetchBlock('structure');
+    return download(`expmcs_structure_T${Math.round(state.series[rep].T)}_${ts()}.xyz`, data.xyz, 'text/plain');
+  }
+  if (kind === 'json') {
+    const out = { inputs: state.inputs, mode: state.mode, elements: state.elements, L: state.L, nSites: state.nSites,
+      series: state.series, swapRate: state.swapRate, warnings: state.warnings,
+      trace: trace ? { temps: trace.temps, nEq: trace.nEq, steps: trace.steps, phaseIsEquil: trace.eq, E_per_site: trace.E } : null };
+    return download(`expmcs_result_${ts()}.json`, JSON.stringify(out, (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? null : v), 1), 'application/json');
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+async function init() {
+  loadView();
+  try {
+    const data = await (await fetch('/api/systems')).json();
+    systems = data.cvcfSystems || [];
+    $('systemSelect').innerHTML = systems.map(s => `<option value="${s.id}">${s.elements} · ${s.structure}</option>`).join('');
+    const def = systems.find(s => s.id.startsWith('Nb-Ti-V-Zr_')); if (def) $('systemSelect').value = def.id;
+  } catch (e) { setBanner('errorBanner', 'Failed to load systems: ' + e.message); }
+  buildComposition(); applyMode(); updateSiteInfo(); wire(); refreshAll(); animate();
+}
+
+function wire() {
+  $('systemSelect').onchange = () => { buildComposition(); setBanner('errorBanner', null); };
+  $('modeSelect').onchange = () => { tVals[tVals._cur || 'remc_exact'] = $('tInput').value; applyMode(); tVals._cur = $('modeSelect').value; };
+  tVals._cur = 'remc_exact';
+  $('tInput').addEventListener('input', () => { tVals[$('modeSelect').value.startsWith('remc') ? 'remc_exact' : 'cmc'] = $('tInput').value; });
+  $('lInput').addEventListener('input', updateSiteInfo);
+  $('runBtn').onclick = run;
+  ['lInput', 'seedInput', 'eqInput', 'avInput', 'tInput'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') run(); }));
+  $('compGrid').addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+  $('repSel').onchange = () => { rep = Number($('repSel').value); drawTrace(); renderSummary(); updateBlocks(); };
+  $('clusterSpSelect').onchange = drawClusters;
+  $('sqNeutronBtn').onclick = () => { sqMode = 'neutron'; $('sqNeutronBtn').classList.add('active'); $('sqXrayBtn').classList.remove('active'); drawDiffraction(); };
+  $('sqXrayBtn').onclick = () => { sqMode = 'xray'; $('sqXrayBtn').classList.add('active'); $('sqNeutronBtn').classList.remove('active'); drawDiffraction(); };
+
+  // menus
+  const menus = [['exportBtn', 'exportMenu'], ['viewBtn', 'viewMenu']];
+  menus.forEach(([b, m]) => $(b).onclick = e => { e.stopPropagation(); menus.forEach(([, o]) => o !== m && $(o).classList.add('hidden')); $(m).classList.toggle('hidden'); });
+  document.addEventListener('click', e => menus.forEach(([, m]) => { if (!$(m).contains(e.target)) $(m).classList.add('hidden'); }));
+  $('exportMenu').querySelectorAll('[data-exp]').forEach(b => b.onclick = () => { $('exportMenu').classList.add('hidden'); doExport(b.dataset.exp).catch(e => setBanner('errorBanner', e.message)); });
+  document.querySelectorAll('[data-view]').forEach(cb => cb.onchange = () => { view[cb.dataset.view] = cb.checked; localStorage.setItem('expmcs-view', JSON.stringify(view)); updateBlocks(); });
+
+  // 3D rotation
+  const sc = $('supercellCanvas');
+  sc.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; $('autoSpin').checked = false; });
+  window.addEventListener('pointerup', () => dragging = false);
+  window.addEventListener('pointermove', e => { if (!dragging) return; rotY += (e.clientX - lx) * 0.01; rotX += (e.clientY - ly) * 0.01; lx = e.clientX; ly = e.clientY; drawSupercell(); });
+  window.addEventListener('resize', () => { drawTrace(); if (state) Object.keys(CARD).forEach(k => view[k] && renderBlock(k)); });
+  window.addEventListener('beforeunload', e => { if (activeJob) { e.preventDefault(); e.returnValue = ''; } });
+}
+
+function animate() {
+  if (state && view.struct && $('autoSpin').checked && !dragging && $('supercellCanvas').offsetParent) { rotY += 0.008; drawSupercell(); }
+  requestAnimationFrame(animate);
+}
+
+// Heartbeat so the launcher can exit when the UI is closed (fallback path).
+setInterval(() => fetch('/api/ping').catch(() => {}), 5000);
+fetch('/api/ping').catch(() => {});
 
 function niceTicks(min, max, n = 5) {
   const span = (max - min) || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), norm = raw / mag;
@@ -540,7 +500,7 @@ function drawDiffraction() {
   let rows = '';
   for (let i = 0; i < els.length; i++)
     for (let j = i + 1; j < els.length; j++)
-      rows += `<div class="kv-row"><span class="muted">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
+      rows += `<div class="kv-row"><span class="muted" title="Partial structure factor at the B2 superlattice point">S_${els[i]}${els[j]}(0,0,1)</span><span>${fmt(d.sH[i][j], 3)}</span></div>`;
   $('shReadout').innerHTML = rows;
 }
 
@@ -595,80 +555,60 @@ function drawLinePlot(canvas, xs, left, right) {
   legend(ctx, pL + 6, 12, [...left.series, ...(right ? right.series : [])].map(s => ({ name: s.name, color: s.color })));
 }
 
-function renderAll() {
-  if (!state) return;
-  drawSupercell(); drawSro(); drawClusters(); drawDiffraction();
-  const ser = state.series || [];
-  if (ser.length >= 2) {
-    const Ts = ser.map(s => s.T);
-    drawLinePlot($('hgCanvas'), Ts, { label: 'J/mol', series: [{ name: 'H (enthalpy)', y: ser.map(s => s.H), color: '#0f766e' }, { name: 'G (Gibbs energy)', y: ser.map(s => s.G), color: '#2563eb' }] });
-    drawLinePlot($('scvCanvas'), Ts, { label: 'S  (J/mol·K)', series: [{ name: 'S (entropy)', y: ser.map(s => s.S), color: '#059669' }] },
-      { label: 'Cv  (J/mol·K)', series: [{ name: 'Cv (heat capacity)', y: ser.map(s => s.Cv), color: '#d97706' }] });
-  }
-}
-
-function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2500);
-}
-
-function download(name, content, type) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([content], { type }));
-  a.download = name; a.click();
-}
-
-function activeTab() { return document.querySelector('.tab.active').dataset.tab; }
-const ts = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-
-function exportCsv() {
-  if (!state) return toast('Nothing to export yet — run a simulation or open a file.');
-  const tab = activeTab(), els = state.elements || [];
-  let rows, name;
-  if (tab === 'curves') {
-    if (!(state.series && state.series.length)) return toast('No temperature series in this result (use a replica-exchange run).');
-    rows = ['T_K,H_J_per_mol,S_J_per_mol_K,G_J_per_mol,Cv_J_per_mol_K,accept_rate',
-      ...state.series.map(p => [p.T, p.H, p.S, p.G, p.Cv, p.acceptRate].map(v => fmt(v, 6)).join(','))];
-    name = 'curves';
-  } else if (tab === 'diffraction') {
-    const d = state.diffraction; if (!d) return toast('No diffraction data in this result.');
-    rows = ['q_inv_A,I_neutron,I_xray', ...d.q.map((q, i) => [q, d.powderNeutron[i], d.powderXray[i]].map(v => fmt(v, 6)).join(','))];
-    name = 'powder_Iq';
-  } else {
-    const pairs = (state.sro && state.sro['1NN']) || [];
-    rows = ['type,name,probability,reference,alpha',
-      ...pairs.map(p => `pair_1NN,${els[p.i]}-${els[p.j]},,,${fmt(p.alpha, 6)}`),
-      ...(state.multipointSro || []).map(m => `multipoint,${m.cfName},${fmt(m.probability, 6)},${fmt(m.reference, 6)},${fmt(m.alpha, 6)}`)];
-    name = 'order_sro';
-  }
-  download(`expmcs_${name}_${ts()}.csv`, rows.join('\n'), 'text/csv');
-}
-
-function exportXyz() {
-  if (state && state.xyz) download(`expmcs_supercell_${ts()}.xyz`, state.xyz, 'text/plain');
-  else toast('No atom snapshot in this result.');
-}
-
-function exportPng() {
-  const activePanel = document.querySelector('.panel:not(.hidden)');
-  const cvs = activePanel ? [...activePanel.querySelectorAll('canvas')].filter(c => c.offsetParent) : [];
-  if (!cvs.length || !state) return toast('Nothing to export yet.');
-  cvs.forEach(cv => {
-    const a = document.createElement('a');
-    a.href = cv.toDataURL('image/png');
-    a.download = `expmcs_${activeTab()}_${cv.id.replace('Canvas', '')}_${ts()}.png`; a.click();
+function buildSpeciesBar() {
+  const bar = $('speciesBar');
+  bar.innerHTML = '';
+  if (!state || !state.elements) return;
+  state.elements.forEach((el, i) => {
+    const b = document.createElement('button');
+    b.className = 'sp-pill' + (visibleSp[i] ? '' : ' off');
+    b.innerHTML = `<span class="sp-dot" style="background:${SPECIES_COLORS[i % SPECIES_COLORS.length]}"></span>${el}`;
+    b.onclick = () => { visibleSp[i] = !visibleSp[i]; buildSpeciesBar(); drawSupercell(); };
+    bar.appendChild(b);
   });
 }
 
-function animate() {
-  if (state && $('autoSpin').checked && !dragging && $('supercellCanvas').offsetParent) {
-    rotY += 0.008; drawSupercell();
+function drawSupercell() {
+  const c = $('supercellCanvas');
+  if (!state || !state.supercell || !c.offsetParent) return;
+  const { ctx, w, h } = fit(c);
+  ctx.clearRect(0, 0, w, h);
+  const { L, atoms } = state.supercell;
+  const mid = (L - 0.5) / 2;
+  const cosY = Math.cos(rotY), sinY = Math.sin(rotY), cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+  const scale = Math.min(w, h) * 0.62 / Math.max(1, L);
+  const proj = atoms.map(a => {
+    const x = a[0] - mid, y = a[1] - mid, z = a[2] - mid;
+    const x1 = x * cosY + z * sinY, z1 = -x * sinY + z * cosY;
+    const y2 = y * cosX - z1 * sinX, z2 = y * sinX + z1 * cosX;
+    const persp = (L * 2.2) / (L * 2.2 + z2);
+    return { sx: w / 2 + x1 * scale * persp, sy: h / 2 + y2 * scale * persp, z: z2, r: Math.max(2.5, (24 / Math.max(3, L)) * persp), sp: a[3] };
+  }).sort((a, b) => b.z - a.z);
+  for (const a of proj) {
+    if (!visibleSp[a.sp]) continue;
+    ctx.beginPath(); ctx.arc(a.sx, a.sy, a.r, 0, Math.PI * 2);
+    ctx.fillStyle = SPECIES_COLORS[a.sp % SPECIES_COLORS.length]; ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)'; ctx.lineWidth = 0.6; ctx.stroke();
   }
-  requestAnimationFrame(animate);
 }
 
-// Heartbeat so the launcher can exit when the UI is closed (fallback path).
-setInterval(() => fetch('/api/ping').catch(() => {}), 5000);
-fetch('/api/ping').catch(() => {});
+function drawClusters() {
+  const c = $('clusterCanvas');
+  if (!state || !c.offsetParent) return;
+  const { ctx, w, h } = fit(c);
+  ctx.clearRect(0, 0, w, h);
+  const el = $('clusterSpSelect').value, cl = state.clusters && state.clusters[el];
+  if (!cl) { $('clusterMeta').textContent = ''; return; }
+  $('clusterMeta').textContent = `${el} atoms=${cl.totalSoluteAtoms} · clusters=${cl.clusterCount} · largest=${cl.largestClusterSize} · ⟨s⟩_w=${fmt(cl.weightAvgClusterSize, 2)} · percolates=${cl.percolates}`;
+  const entries = Object.entries(cl.sizeCounts || {}).slice(0, 10);
+  if (!entries.length) return;
+  const maxV = Math.max(...entries.map(e => e[1])), padL = 24, padB = 20, bw = (w - padL - 10) / entries.length;
+  entries.forEach(([sz, cnt], i) => {
+    const bh = (cnt / maxV) * (h - padB - 10);
+    ctx.fillStyle = css('--primary', '#14b8a6'); ctx.fillRect(padL + i * bw + 3, h - padB - bh, bw - 6, bh);
+    ctx.fillStyle = css('--muted', '#9ca3af'); ctx.font = '10.5px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(sz, padL + i * bw + bw / 2, h - 7);
+  });
+}
 
 init();

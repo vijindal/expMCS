@@ -187,6 +187,13 @@ public final class ReplicaExchangeEngine {
                 }
             }
 
+            if (eventSink != null) {
+                double[] eps = new double[M];
+                for (int k = 0; k < M; k++) eps[k] = currentE[k] / N;
+                eventSink.accept(new ProgressEvent.ReplicaEnergies(
+                        round + 1, totalRounds, round < nEquilRounds, sortedT.clone(), eps));
+            }
+
             if (round >= nEquilRounds) {
                 int avgIdx = round - nEquilRounds;
                 for (int k = 0; k < M; k++) {

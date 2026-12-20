@@ -3,215 +3,154 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>expMCS — Minimal Visual Viewer</title>
+  <title>expMCS</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%230f766e%27/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="dot"></span>
-      <strong>expMCS</strong>
-      <span class="badge muted">Visual Companion</span>
+      <span class="dot"></span><strong>expMCS</strong>
       <select id="systemSelect" class="ctrl"></select>
-      <span id="tempBadge" class="badge mono hidden">b ≠ 0</span>
     </div>
     <div class="actions">
-      <button id="openBtn" class="btn ghost" title="Open a result JSON, .xyz snapshot, CEC hamiltonian.json, or BraWl *_V_ijs.txt (or just drag it onto the page)">Open file…</button>
-      <input id="fileInput" type="file" accept=".json,.xyz,.txt" hidden />
-      <button id="drawerBtn" class="btn primary">Quick Run</button>
+      <div class="dd">
+        <button id="exportBtn" class="btn ghost">Export ▾</button>
+        <div id="exportMenu" class="menu hidden">
+          <button data-exp="json">Summary + inputs (JSON)</button>
+          <button data-exp="trace">Energy trace (CSV)</button>
+          <button data-exp="series">Properties vs T (CSV)</button>
+          <button data-exp="xyz">Structure (XYZ)</button>
+          <button data-exp="png">Energy trace (PNG)</button>
+        </div>
+      </div>
+      <div class="dd">
+        <button id="viewBtn" class="btn ghost">View ▾</button>
+        <div id="viewMenu" class="menu hidden">
+          <label><input type="checkbox" checked disabled /> Energy trace</label>
+          <label><input type="checkbox" checked disabled /> Summary</label>
+          <hr />
+          <label><input type="checkbox" data-view="sro" /> 1NN pair SRO</label>
+          <label><input type="checkbox" data-view="curves" /> Properties vs T <span class="muted">(REMC)</span></label>
+          <label><input type="checkbox" data-view="mp" /> Multipoint SRO</label>
+          <label><input type="checkbox" data-view="clusters" /> Cluster statistics</label>
+          <label><input type="checkbox" data-view="struct" /> 3D supercell</label>
+          <label><input type="checkbox" data-view="diff" /> Diffraction S(q)</label>
+        </div>
+      </div>
     </div>
   </header>
 
-  <div class="shell">
-    <aside id="drawer" class="drawer hidden">
-      <div class="drawer-hdr">
-        <span>QUICK SIMULATION</span>
-        <button id="closeDrawerBtn" class="icon-btn">✕</button>
-      </div>
-      <div class="field">
-        <label>Hamiltonian</label>
-        <div class="seg">
-          <button id="srcCvcf" class="seg-btn active">CVCF CEC</button>
-          <button id="srcVij" class="seg-btn">BraWl V_ij</button>
-        </div>
-      </div>
-      <div id="cvcfFields">
-        <div class="field">
-          <label>Ensemble</label>
-          <select id="modeSelect" class="ctrl full">
-            <option value="remc_exact">REMC (T-dependent ECI)</option>
-            <option value="remc_naive">REMC (static ECI)</option>
-            <option value="cmc">CMC</option>
-            <option value="sgmc">SGMC</option>
-            <option value="vcsgc">VC-SGC (κ)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>ECI temperature terms</label>
-          <select id="policySelect" class="ctrl full mono">
-            <option value="ALLOW_LINEAR">a + b·T (warn)</option>
-            <option value="STRICT_STATIC">strict (b = 0)</option>
-            <option value="STATIC_A_ONLY">a only</option>
-          </select>
-        </div>
-        <div id="kappaWrap" class="field hidden">
-          <label>κ (J/mol)</label>
-          <input id="kappaInput" type="number" value="80000" step="5000" class="ctrl full mono" />
-        </div>
-      </div>
-      <div id="vijFields" class="hidden">
-        <div class="field">
-          <label>Elements (comma-separated)</label>
-          <input id="vijElements" type="text" value="Al,Ti,V,Nb" class="ctrl full mono" />
-        </div>
-        <div class="field">
-          <label>Upload *_V_ijs.txt (6-shell BCC, Ry)</label>
-          <input id="vijFileInput" type="file" accept=".txt" class="ctrl full" />
-        </div>
+  <div class="app">
+    <aside class="side">
+      <h4>HAMILTONIAN</h4>
+      <div id="hamInfo" class="mono sm-txt muted"></div>
+      <h4>ENSEMBLE</h4>
+      <select id="modeSelect" class="ctrl full">
+        <option value="remc_exact">REMC (T-dependent ECI)</option>
+        <option value="cmc">CMC</option>
+      </select>
+      <h4>COMPOSITION (mole fraction)</h4>
+      <div id="compGrid" class="comp"></div>
+      <div id="compHint" class="sm-txt muted"></div>
+      <h4 id="tLabel">TEMPERATURES (K)</h4>
+      <input id="tInput" type="text" class="ctrl full mono" spellcheck="false" />
+      <h4>RUN</h4>
+      <div class="row2">
+        <div class="field"><label>L (2–12)</label><input id="lInput" type="number" value="4" min="2" max="12" class="ctrl full mono" /></div>
+        <div class="field"><label>Seed</label><input id="seedInput" type="number" value="42" class="ctrl full mono" /></div>
       </div>
       <div class="row2">
-        <div class="field">
-          <label>L (cells, 2–12)</label>
-          <input id="lInput" type="number" value="4" min="2" max="12" class="ctrl full mono" />
-        </div>
-        <div class="field">
-          <label>T (K, 50–10000)</label>
-          <input id="tInput" type="number" value="1273" min="50" max="10000" class="ctrl full mono" />
-        </div>
+        <div class="field"><label>Equil. sweeps</label><input id="eqInput" type="number" value="60" min="10" max="5000" class="ctrl full mono" /></div>
+        <div class="field"><label>Avg. sweeps</label><input id="avInput" type="number" value="120" min="10" max="5000" class="ctrl full mono" /></div>
       </div>
-      <div class="row2">
-        <div class="field">
-          <label>Equil. sweeps (10–5000)</label>
-          <input id="eqInput" type="number" value="60" min="10" max="5000" class="ctrl full mono" />
-        </div>
-        <div class="field">
-          <label>Avg. sweeps (10–5000)</label>
-          <input id="avInput" type="number" value="120" min="10" max="5000" class="ctrl full mono" />
-        </div>
-      </div>
-      <button id="runBtn" class="btn primary full">Run &amp; Visualize</button>
+      <div id="siteInfo" class="sm-txt muted mono"></div>
+      <button id="runBtn" class="btn primary full">Run</button>
       <div id="runProg" class="prog hidden"><div id="runBar" class="prog-bar"></div></div>
-      <div id="runStatus" class="status-text">Use CLI for batch sweeps; drag any JSON, XYZ, CEC, or V_ij file anywhere onto the canvas.</div>
+      <div id="runStatus" class="sm-txt muted mono"></div>
     </aside>
 
-    <main class="main">
-      <div class="tabbar">
-        <nav class="tabs">
-          <button class="tab active" data-tab="order">Order &amp; 3D Supercell</button>
-          <button class="tab" data-tab="diffraction">Diffraction S(q)</button>
-          <button class="tab" data-tab="curves">Curves (T / REMC)</button>
-        </nav>
-        <div class="exports">
-          <button id="exportCsvBtn" class="btn ghost sm">CSV</button>
-          <button id="exportXyzBtn" class="btn ghost sm">XYZ</button>
-          <button id="exportPngBtn" class="btn ghost sm">PNG</button>
-        </div>
-      </div>
-
+    <main class="res">
       <div id="warnBanner" class="banner warn hidden"></div>
       <div id="errorBanner" class="banner err hidden"></div>
-      <div id="emptyState" class="empty">
-        <h2>Ready to Visualize</h2>
-        <p>Click <strong>Quick Run</strong> to launch a live MC simulation, or <strong>drag &amp; drop</strong> any CLI JSON output, <code>.xyz</code> snapshot, CEC <code>hamiltonian.json</code>, or BraWl <code>*_V_ijs.txt</code> file here.</p>
-      </div>
 
-      <div id="content" class="hidden">
-        <!-- ORDER & 3D SUPERCELL -->
-        <section id="tab-order" class="panel">
-          <div class="kpis">
-            <div class="kpi"><div class="kpi-l">Enthalpy</div><div id="kpiE" class="kpi-v">—</div><div id="kpiESub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Entropy · B2 order</div><div id="kpiS" class="kpi-v">—</div><div id="kpiSSub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Strongest 1NN α</div><div id="kpiA" class="kpi-v">—</div><div id="kpiASub" class="kpi-s"></div></div>
-            <div class="kpi"><div class="kpi-l">Percolation · τ_int</div><div id="kpiP" class="kpi-v">—</div><div id="kpiPSub" class="kpi-s"></div></div>
-          </div>
+      <section class="card" id="traceCard">
+        <div class="card-hdr">
+          <strong>Energy trace</strong>
+          <span class="hdr-r">
+            <span id="liveTag" class="live hidden"><i></i><span class="mono sm-txt">live</span></span>
+            <span id="traceMeta" class="muted mono sm-txt"></span>
+            <select id="repSel" class="ctrl sm hidden"></select>
+          </span>
+        </div>
+        <div class="trace-wrap">
+          <canvas id="traceCanvas"></canvas>
+          <div id="traceEmpty" class="trace-empty">Set the inputs on the left and press Run. The energy trace appears here live.</div>
+        </div>
+      </section>
 
-          <div class="grid-main">
-            <div class="card">
-              <div class="card-hdr">
-                <span><strong>3D BCC Supercell</strong> <span class="muted">(drag to rotate)</span></span>
-                <label class="chk"><input id="autoSpin" type="checkbox" checked /> Auto-spin</label>
-              </div>
-              <canvas id="supercellCanvas" class="cv-3d"></canvas>
-              <div id="speciesBar" class="species-bar"></div>
-            </div>
-            <div class="stack">
-              <div class="card">
-                <div class="card-hdr"><strong>1NN Pair SRO (α_ij)</strong><span class="muted">− order · + cluster</span></div>
-                <canvas id="sroCanvas" class="cv-sro"></canvas>
-              </div>
-              <div class="card">
-                <div class="card-hdr"><strong>1NN Cluster Distribution</strong><select id="clusterSpSelect" class="ctrl sm"></select></div>
-                <canvas id="clusterCanvas" class="cv-cl"></canvas>
-                <div id="clusterMeta" class="muted mono sm-txt"></div>
-              </div>
-            </div>
-          </div>
+      <section class="card" id="summaryCard">
+        <div class="card-hdr"><strong>Summary</strong><span id="summaryMeta" class="muted mono sm-txt"></span></div>
+        <table>
+          <thead><tr><th>Observable</th><th class="r">Value</th><th class="r">± σ</th><th>Unit</th></tr></thead>
+          <tbody id="summaryBody"></tbody>
+        </table>
+      </section>
 
-          <div class="card">
-            <div class="card-hdr"><strong>C-Matrix Multipoint Occupation-Probability SRO</strong><span class="muted mono">Goff et al. 2021 · C · v_full</span></div>
-            <details><summary class="muted sm-txt">Show table</summary>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Orbit</th><th class="r">p (MC avg)</th><th class="r">p_rand</th><th class="r">α = 1 − p/p_rand</th></tr></thead>
-                <tbody id="mpBody"></tbody>
-              </table>
-            </div>
-            </details>
-          </div>
-        </section>
+      <section class="card hidden" id="blk-sro">
+        <div class="card-hdr"><strong>1NN pair SRO α<sub>ij</sub></strong><span class="muted sm-txt">− ordering · + clustering</span></div>
+        <div id="sroBody" class="table-wrap"></div>
+      </section>
 
-        <!-- DIFFRACTION -->
-        <section id="tab-diffraction" class="panel hidden">
-          <div class="grid-half">
-            <div class="card">
-              <div class="card-hdr">
-                <strong>2-D Reciprocal-Space Slice (h, 0, l)</strong>
-                <div class="seg sm">
-                  <button id="sqNeutronBtn" class="seg-btn active">Neutron</button>
-                  <button id="sqXrayBtn" class="seg-btn">X-ray</button>
-                </div>
-              </div>
-              <canvas id="sqCanvas" class="cv-sq"></canvas>
-              <div id="sqCaption" class="muted sm-txt"></div>
-            </div>
-            <div class="card">
-              <div class="card-hdr"><strong>Powder I(q) vs. Laue level</strong><span class="muted mono">1NN</span></div>
-              <canvas id="powderCanvas" class="cv-pow"></canvas>
-              <div id="shReadout" class="mono sm-txt kv-list"></div>
-            </div>
-          </div>
-        </section>
+      <section class="card hidden" id="blk-curves">
+        <div class="card-hdr"><strong>Properties vs T</strong><span class="muted mono sm-txt">REMC replicas</span></div>
+        <div id="curvesNote" class="muted sm-txt hidden">Needs a replica-exchange run with ≥ 2 temperatures.</div>
+        <div class="grid-half">
+          <canvas id="hgCanvas" class="cv-plot"></canvas>
+          <canvas id="scvCanvas" class="cv-plot"></canvas>
+        </div>
+      </section>
 
-        <!-- CURVES -->
-        <section id="tab-curves" class="panel hidden">
-          <div class="grid-half">
-            <div class="card">
-              <div class="card-hdr"><strong>Enthalpy &amp; Gibbs Energy vs. T</strong><span class="muted mono">J/mol</span></div>
-              <canvas id="hgCanvas" class="cv-plot"></canvas>
-            </div>
-            <div class="card">
-              <div class="card-hdr"><strong>Entropy S(T) &amp; Heat Capacity C_v(T)</strong><span class="muted mono">J/(mol·K)</span></div>
-              <canvas id="scvCanvas" class="cv-plot"></canvas>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-hdr"><strong>Sampling Summary</strong><span id="swapMeta" class="muted mono"></span></div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>T (K)</th><th class="r">H (J/mol)</th><th class="r">S (J/mol·K)</th><th class="r">G (J/mol)</th><th class="r">C_v</th><th class="r">Accept %</th></tr></thead>
-                <tbody id="seriesBody"></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+      <section class="card hidden" id="blk-mp">
+        <div class="card-hdr"><strong>Multipoint occupation-probability SRO</strong><span class="muted mono sm-txt">α = 1 − p / p_rand</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Orbit</th><th class="r">p (MC avg)</th><th class="r">p_rand</th><th class="r">α</th></tr></thead>
+            <tbody id="mpBody"></tbody>
+          </table>
+        </div>
+      </section>
 
-      </div>
+      <section class="card hidden" id="blk-clusters">
+        <div class="card-hdr"><strong>Cluster statistics</strong><select id="clusterSpSelect" class="ctrl sm"></select></div>
+        <canvas id="clusterCanvas" class="cv-cl"></canvas>
+        <div id="clusterMeta" class="muted mono sm-txt"></div>
+      </section>
+
+      <section class="card hidden" id="blk-struct">
+        <div class="card-hdr">
+          <span><strong>3D supercell</strong> <span class="muted">(drag to rotate)</span></span>
+          <label class="chk"><input id="autoSpin" type="checkbox" checked /> Auto-spin</label>
+        </div>
+        <canvas id="supercellCanvas" class="cv-3d"></canvas>
+        <div id="speciesBar" class="species-bar"></div>
+      </section>
+
+      <section class="card hidden" id="blk-diff">
+        <div class="card-hdr">
+          <strong>Diffraction</strong>
+          <div class="seg sm">
+            <button id="sqNeutronBtn" class="seg-btn active">Neutron</button>
+            <button id="sqXrayBtn" class="seg-btn">X-ray</button>
+          </div>
+        </div>
+        <div class="grid-half">
+          <div><canvas id="sqCanvas" class="cv-sq"></canvas><div id="sqCaption" class="muted sm-txt"></div></div>
+          <div><canvas id="powderCanvas" class="cv-pow"></canvas><div id="shReadout" class="mono sm-txt kv-list"></div></div>
+        </div>
+      </section>
     </main>
   </div>
-
-  <div id="toast" class="toast hidden"></div>
-  <div id="dropOverlay" class="drop-overlay hidden">Drop JSON, .xyz, CEC hamiltonian.json, or *_V_ijs.txt</div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

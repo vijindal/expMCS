@@ -70,6 +70,9 @@ public class MCSRunner {
     private static final Logger LOG = Logger.getLogger(MCSRunner.class.getName());
 
     private final MCSGeometry geo;
+    private int updateStride = 100;
+    /** How often (in sweeps) the update listener is called; 1 = every sweep. */
+    public MCSRunner setUpdateStride(int stride) { this.updateStride = Math.max(1, stride); return this; }
     private final double[]    eciCvcf;      // ECIs in CVCF basis
     private final double[]    eciOrth;      // Pre-computed: eciOrth[m] = Σ_l eci[l] × Tinv[l][m]
     private final double      T;
@@ -254,6 +257,7 @@ public class MCSRunner {
             if (updateListener != null) updateListener.accept(mcUpdate);
         };
         engine.setUpdateListener(wrappedListener);
+        engine.setUpdateStride(updateStride);
 
         MCResult result = engine.run(config, sampler);
 

@@ -39,6 +39,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -99,6 +100,7 @@ public final class ExpMcsWebServer {
         server.createContext("/api/run/vij", this::handleRunVij);
 
         // Async jobs: live progress (SSE) + cancel
+        server.createContext("/api/result/block", this::handleResultBlock);
         server.createContext("/api/job/start", this::handleJobStart);
         server.createContext("/api/job/events", this::handleJobEvents);
         server.createContext("/api/job/cancel", this::handleJobCancel);
@@ -216,6 +218,7 @@ public final class ExpMcsWebServer {
             int K = elements.size();
             double[] comp = readDoubleArray(req, "composition", equiatomic(K));
             double[] deltaMu = readDoubleArray(req, "deltaMu", new double[K]);
+            validateComposition(comp, K);
 
             job.progress("Building lattice geometry…", -1);
             MCSGeometry geo = MCSGeometry.build(session, L, null);
@@ -228,12 +231,14 @@ public final class ExpMcsWebServer {
                     SwapCriterion crit = mode.equals("remc_naive")
                             ? SwapCriterion.NAIVE_STATIC : SwapCriterion.EXACT_T_DEPENDENT;
                     double[] temps = readDoubleArray(req, "temperatures", new double[]{Math.max(500.0, T * 0.7), T, T * 1.4, T * 2.2});
+                    validateTemperatures(temps);
                     int spe = Math.max(1, intVal(req, "sweepsPerExchange", 2));
                     int eqR = Math.max(5, nEquil / spe);
                     int avR = Math.max(10, nAvg / spe);
                     if (session.cecEntry.hasTemperatureDependentTerms()) {
                         warnings.add("Temperature-dependent CEC (b != 0): integrated S uses E(T)=a+b*T unless STATIC_A_ONLY is selected.");
                     }
+                    if (job.lite) job.traceInit(java.util.Arrays.stream(temps).sorted().toArray(), eqR, eqR + avR, "round", geo.nSites());
                     var remc = new ReplicaExchangeEngine(geo, PhysicsConstants.R_GAS, crit)
                             .run(session, temps, comp, eqR, avR, spe, seed, job::isCancelled, job.sink(0.0, 1.0, "REMC"));
                     job.check();
@@ -241,9 +246,11 @@ public final class ExpMcsWebServer {
 
                     List<ThermodynamicResult> pts = new ArrayList<>();
                     List<Map<String, Object>> series = new ArrayList<>();
+                    List<TimeSeriesAnalyzer.StatsSummary> statsList = new ArrayList<>();
                     for (var out : remc.replicas()) {
                         var r = out.result();
                         var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(r, PhysicsConstants.R_GAS);
+                        statsList.add(stats);
                         pts.add(new ThermodynamicResult(r.getTemperature(), comp, Double.NaN, r.getHmixPerSite(),
                                 Double.NaN, stats.stdHmixPerSite(), stats.heatCapacity(), null, r.getAvgCFs(), stats.stdCFs()));
                     }
@@ -262,9 +269,22 @@ public final class ExpMcsWebServer {
                         pt.put("G", tr.gibbsEnergy);
                         pt.put("Cv", tr.heatCapacity);
                         pt.put("acceptRate", out.result().getAcceptRate());
-                        pt.put("b2Lro", ClusterAnalyzer.b2OrderParameters(geo, out.finalConfig()));
-                        pt.put("x", out.result().getComposition());
+                        if (job.lite) {
+                            pt.put("stdH", statsList.get(i).stdHmixPerSite());
+                            pt.put("tauInt", statsList.get(i).tauInt());
+                            pt.put("nEff", statsList.get(i).nEff());
+                        } else {
+                            pt.put("b2Lro", ClusterAnalyzer.b2OrderParameters(geo, out.finalConfig()));
+                            pt.put("x", out.result().getComposition());
+                        }
                         series.add(pt);
+                    }
+                    if (job.lite) {
+                        List<MCResult> rs = new ArrayList<>();
+                        List<LatticeConfig> cs = new ArrayList<>();
+                        for (var o : remc.replicas()) { rs.add(o.result()); cs.add(o.finalConfig()); }
+                        return litePayload(mode.equals("remc_naive") ? "NAIVE_STATIC" : "EXACT_T_DEPENDENT", elements, L, geo,
+                                rs, cs, series, warnings, pick, remc.swapAcceptanceRate());
                     }
                     var chosenOut = remc.replicas().get(pick);
                     var chosenTi = ti.get(pick);
@@ -293,8 +313,23 @@ public final class ExpMcsWebServer {
                 } else {
                     job.progress("Preparing Hamiltonian at " + Math.round(T) + " K…", -1);
                     MCSRunner runner = MCSRunner.forTemperature(geo, session, T, null);
+                    if (job.lite) { job.traceInit(new double[]{T}, nEquil, nEquil + nAvg, "sweep", geo.nSites()); runner.setUpdateStride(1); }
                     var run = runner.run(comp, nEquil, nAvg, seed, null, job.mcListener(nEquil, nAvg), job::isCancelled);
                     var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(run.result, PhysicsConstants.R_GAS);
+                    if (job.lite) {
+                        Map<String, Object> pt = new LinkedHashMap<>();
+                        pt.put("T", T);
+                        pt.put("H", run.result.getHmixPerSite());
+                        pt.put("S", Double.NaN);
+                        pt.put("G", Double.NaN);
+                        pt.put("Cv", stats.heatCapacity());
+                        pt.put("acceptRate", run.result.getAcceptRate());
+                        pt.put("stdH", stats.stdHmixPerSite());
+                        pt.put("tauInt", stats.tauInt());
+                        pt.put("nEff", stats.nEff());
+                        return litePayload("CMC", elements, L, geo, List.of(run.result), List.of(run.finalConfig),
+                                List.of(pt), warnings, 0, Double.NaN);
+                    }
                     payload = assemblePayload(
                             geo.getPositions(), elements, L, run.finalConfig, run.result,
                             geo, run.result.getHmixPerSite(), Double.NaN, Double.NaN,
@@ -400,25 +435,9 @@ public final class ExpMcsWebServer {
     // Assembly helpers
     // ------------------------------------------------------------------
 
-    private Map<String, Object> assemblePayload(
-            List<Vector3D> positions, List<String> elements, int L, LatticeConfig finalCfg,
-            MCResult r, MCSGeometry geo, double H, double S, double G,
-            TimeSeriesAnalyzer.StatsSummary stats, double swapRate, double[] effMu,
-            List<Map<String, Object>> series, List<String> warnings, String mode) {
-
-        var obs = PairSroExtractor.INSTANCE.extract(geo, r, finalCfg);
-        Map<String, Object> kpi = new LinkedHashMap<>();
-        kpi.put("enthalpy", H);
-        kpi.put("entropy", S);
-        kpi.put("gibbsEnergy", G);
-        kpi.put("heatCapacity", stats.heatCapacity());
-        kpi.put("stdEnthalpy", stats.stdHmixPerSite());
-        kpi.put("tauInt", stats.tauInt());
-        kpi.put("nEff", stats.nEff());
-        kpi.put("acceptRate", r.getAcceptRate());
-        kpi.put("swapRate", swapRate);
-        if (effMu != null) kpi.put("effectiveDeltaMu", effMu);
-
+    /** Order-related observables for one replica/configuration: pair SRO, multipoint SRO, B2 eta, clusters. */
+    private Map<String, Object> orderBlock(List<String> elements, MCSGeometry geo, MCResult r, LatticeConfig cfg) {
+        var obs = PairSroExtractor.INSTANCE.extract(geo, r, cfg);
         List<Map<String, Object>> mpList = new ArrayList<>();
         if (obs.tetrahedronSro() != null) {
             int limit = 24;
@@ -428,7 +447,6 @@ public final class ExpMcsWebServer {
                 if (mpList.size() >= limit) break;
             }
         }
-
         Map<String, Object> clustersOut = new LinkedHashMap<>();
         if (obs.clusterDistributions() != null) {
             for (var entry : obs.clusterDistributions().entrySet()) {
@@ -442,6 +460,106 @@ public final class ExpMcsWebServer {
                         "percolates", d.percolates()));
             }
         }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("b2Lro", obs.b2Lro());
+        out.put("sro", obs.pairSro() != null ? obs.pairSro() : Map.of());
+        out.put("multipointSro", mpList);
+        out.put("clusters", clustersOut);
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // Result store + on-demand blocks (GET /api/result/block)
+    // ------------------------------------------------------------------
+
+    private record StoredResult(List<String> elements, int L, MCSGeometry geo,
+                                List<MCResult> results, List<LatticeConfig> configs) { }
+
+    private final Map<String, StoredResult> results = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    private Map<String, Object> litePayload(String mode, List<String> elements, int L, MCSGeometry geo,
+            List<MCResult> rs, List<LatticeConfig> cs, List<Map<String, Object>> series, List<String> warnings,
+            int pick, double swapRate) {
+        String rid = java.util.UUID.randomUUID().toString();
+        synchronized (results) {
+            while (results.size() >= 4) results.remove(results.keySet().iterator().next());
+            results.put(rid, new StoredResult(elements, L, geo, rs, cs));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("mode", mode);
+        out.put("elements", elements);
+        out.put("L", L);
+        out.put("nSites", geo.nSites());
+        out.put("warnings", warnings);
+        out.put("series", series);
+        out.put("pick", pick);
+        out.put("swapRate", swapRate);
+        out.put("resultId", rid);
+        return out;
+    }
+
+    private void handleResultBlock(HttpExchange ex) throws IOException {
+        try {
+            StoredResult sr = results.get(query(ex, "id"));
+            if (sr == null) throw new IllegalArgumentException("Result no longer available on the server; run again.");
+            String rep = query(ex, "rep");
+            int k = rep == null ? 0 : Integer.parseInt(rep);
+            if (k < 0 || k >= sr.results().size()) throw new IllegalArgumentException("Bad replica index " + k);
+            String block = query(ex, "block");
+            MCResult r = sr.results().get(k);
+            LatticeConfig cfg = sr.configs().get(k);
+            List<Vector3D> positions = sr.geo().getPositions();
+            Map<String, Object> out;
+            switch (block == null ? "" : block) {
+                case "order" -> out = orderBlock(sr.elements(), sr.geo(), r, cfg);
+                case "structure" -> {
+                    out = new LinkedHashMap<>();
+                    out.put("supercell", exportSupercell(positions, cfg, sr.L(), sr.elements()));
+                    out.put("xyz", SupercellSnapshotExporter.toXyz(sr.geo(), cfg, sr.elements(), 3.25));
+                }
+                case "diffraction" -> out = Map.of("diffraction", computeDiffractionBundle(positions, cfg, sr.elements(), sr.L()));
+                default -> throw new IllegalArgumentException("Unknown block: " + block);
+            }
+            sendJson(ex, 200, out);
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    static void validateComposition(double[] x, int K) {
+        if (x.length != K) throw new IllegalArgumentException("Composition needs " + K + " values (got " + x.length + ").");
+        double sum = 0;
+        for (double v : x) {
+            if (!(v >= 0 && v <= 1)) throw new IllegalArgumentException("Mole fractions must be between 0 and 1.");
+            sum += v;
+        }
+        if (Math.abs(sum - 1.0) > 1e-6) throw new IllegalArgumentException("Mole fractions must sum to 1 (got " + sum + ").");
+    }
+
+    static void validateTemperatures(double[] t) {
+        if (t.length < 2) throw new IllegalArgumentException("REMC needs at least 2 temperatures.");
+        for (double v : t) if (!(v >= 50 && v <= 10000)) throw new IllegalArgumentException("Temperatures must be between 50 and 10000 K (got " + v + ").");
+    }
+
+    private Map<String, Object> assemblePayload(
+            List<Vector3D> positions, List<String> elements, int L, LatticeConfig finalCfg,
+            MCResult r, MCSGeometry geo, double H, double S, double G,
+            TimeSeriesAnalyzer.StatsSummary stats, double swapRate, double[] effMu,
+            List<Map<String, Object>> series, List<String> warnings, String mode) {
+
+        Map<String, Object> kpi = new LinkedHashMap<>();
+        kpi.put("enthalpy", H);
+        kpi.put("entropy", S);
+        kpi.put("gibbsEnergy", G);
+        kpi.put("heatCapacity", stats.heatCapacity());
+        kpi.put("stdEnthalpy", stats.stdHmixPerSite());
+        kpi.put("tauInt", stats.tauInt());
+        kpi.put("nEff", stats.nEff());
+        kpi.put("acceptRate", r.getAcceptRate());
+        kpi.put("swapRate", swapRate);
+        if (effMu != null) kpi.put("effectiveDeltaMu", effMu);
+
+        Map<String, Object> order = orderBlock(elements, geo, r, finalCfg);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("mode", mode);
@@ -450,10 +568,7 @@ public final class ExpMcsWebServer {
         payload.put("L", L);
         payload.put("warnings", warnings);
         payload.put("kpi", kpi);
-        payload.put("b2Lro", obs.b2Lro());
-        payload.put("sro", obs.pairSro() != null ? obs.pairSro() : Map.of());
-        payload.put("multipointSro", mpList);
-        payload.put("clusters", clustersOut);
+        payload.putAll(order);
         payload.put("series", series);
         payload.put("supercell", exportSupercell(positions, finalCfg, L, elements));
         payload.put("diffraction", computeDiffractionBundle(positions, finalCfg, elements, L));
@@ -647,13 +762,57 @@ public final class ExpMcsWebServer {
         private boolean done = false;
         private long lastEmit = 0L;
 
+        /** True for UI jobs: return only light data plus a result id; heavy blocks are fetched on demand. */
+        volatile boolean lite = false;
+        private int traceN = 0;
+        private final List<String> traceBuf = new ArrayList<>();
+        private long lastTraceFlush = 0L;
+
         Job(String id) { this.id = id; }
+
+        /** Announce the live energy trace: replica temperatures, equilibration length, total steps, x label. */
+        void traceInit(double[] temps, int nEq, int total, String xLabel, int nSites) {
+            traceN = nSites;
+            try {
+                push(MAPPER.writeValueAsString(Map.of("type", "trace_init", "temps", temps,
+                        "nEq", nEq, "total", total, "xLabel", xLabel)));
+            } catch (Exception ignored) { }
+        }
+
+        /** One trace point: energy per site (J/mol) of every replica at this step. Batched to ~10 events/s. */
+        void tracePoint(int step, boolean eq, double[] e) {
+            StringBuilder sb = new StringBuilder().append('[').append(step).append(',').append(eq ? 1 : 0).append(",[");
+            for (int i = 0; i < e.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(Double.isFinite(e[i]) ? Double.toString(e[i]) : "null");
+            }
+            sb.append("]]");
+            long now = System.currentTimeMillis();
+            boolean flush;
+            synchronized (this) {
+                traceBuf.add(sb.toString());
+                flush = now - lastTraceFlush >= 100 || traceBuf.size() >= 200;
+            }
+            if (flush) flushTrace();
+        }
+
+        void flushTrace() {
+            String json;
+            synchronized (this) {
+                if (traceBuf.isEmpty()) return;
+                json = "{\"type\":\"trace\",\"pts\":[" + String.join(",", traceBuf) + "]}";
+                traceBuf.clear();
+                lastTraceFlush = System.currentTimeMillis();
+            }
+            push(json);
+        }
 
         boolean isCancelled() { return cancelled.get(); }
         void check() { if (cancelled.get()) throw new CancellationException("Cancelled"); }
 
         synchronized void push(String json) { events.add(json); notifyAll(); }
-        synchronized void finish(String json) { events.add(json); done = true; notifyAll(); }
+        void finish(String json) { flushTrace(); finishNow(json); }
+        private synchronized void finishNow(String json) { events.add(json); done = true; notifyAll(); }
 
         /** frac in [0,1], or -1 for indeterminate. Throttled to ~12 events/s. */
         void progress(String msg, double frac) {
@@ -671,7 +830,12 @@ public final class ExpMcsWebServer {
         Consumer<org.ce.model.ProgressEvent> sink(double lo, double hi, String label) {
             return ev -> {
                 check();
-                if (ev instanceof org.ce.model.ProgressEvent.McSweep m && m.totalSteps > 0) {
+                if (ev instanceof org.ce.model.ProgressEvent.ReplicaEnergies re) {
+                    tracePoint(re.round, re.equilibration, re.energyPerSite);
+                    progress(label + " — round " + re.round + " / " + re.totalRounds
+                            + (re.equilibration ? " (equilibrating)" : " (averaging)"),
+                            lo + (hi - lo) * 0.95 * re.round / re.totalRounds);
+                } else if (ev instanceof org.ce.model.ProgressEvent.McSweep m && m.totalSteps > 0) {
                     progress(label + " — round " + m.step + " / " + m.totalSteps
                             + (m.equilibration ? " (equilibrating)" : " (averaging)"),
                             lo + (hi - lo) * 0.9 * m.step / m.totalSteps);
@@ -688,6 +852,7 @@ public final class ExpMcsWebServer {
             return u -> {
                 check();
                 boolean eq = u.getPhase() == org.ce.model.mcs.MetropolisMC.MCSUpdate.Phase.EQUILIBRATION;
+                if (traceN > 0) tracePoint(u.getStep(), eq, new double[]{u.getE_total() / traceN});
                 progress((eq ? "Equilibrating" : "Averaging") + " — sweep " + u.getStep() + " / " + total
                         + String.format(Locale.ROOT, "  (accept %.1f%%)", 100 * u.getAcceptanceRate()),
                         Math.min(0.99, (double) u.getStep() / total));
@@ -702,6 +867,7 @@ public final class ExpMcsWebServer {
             String kind = query(ex, "kind");
             JsonNode req = MAPPER.readTree(ex.getRequestBody());
             Job job = new Job(java.util.UUID.randomUUID().toString());
+            job.lite = true;
             if (jobs.size() > 40) jobs.values().removeIf(j -> j.done);
             jobs.put(job.id, job);
             Thread.ofVirtual().start(() -> {

@@ -61,6 +61,27 @@ public abstract class ProgressEvent {
     }
 
     /**
+     * Energy per site of every replica after one REMC round (live energy trace).
+     * {@code temperatures} is ascending and parallel to {@code energyPerSite}.
+     */
+    public static final class ReplicaEnergies extends ProgressEvent {
+        public final int round;
+        public final int totalRounds;
+        public final boolean equilibration;
+        public final double[] temperatures;
+        public final double[] energyPerSite;
+
+        public ReplicaEnergies(int round, int totalRounds, boolean equilibration,
+                double[] temperatures, double[] energyPerSite) {
+            this.round = round;
+            this.totalRounds = totalRounds;
+            this.equilibration = equilibration;
+            this.temperatures = temperatures;
+            this.energyPerSite = energyPerSite;
+        }
+    }
+
+    /**
      * One Newton-Raphson iteration — emitted by CVM post-hoc from the stored
      * iteration
      * trace after convergence.

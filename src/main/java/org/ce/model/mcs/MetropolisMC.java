@@ -111,6 +111,10 @@ public class MetropolisMC {
     }
 
     public void setUpdateListener(Consumer<MCSUpdate> listener) { this.updateListener = listener; }
+
+    /** Emit an update every {@code stride} sweeps (default 100; 1 = every sweep, for live traces). */
+    public void setUpdateStride(int stride) { this.updateStride = Math.max(1, stride); }
+    private int updateStride = 100;
     public void setCancellationCheck(BooleanSupplier check) {
         this.cancellationCheck = check != null ? check : () -> false;
     }
@@ -166,7 +170,7 @@ public class MetropolisMC {
             }
             currentEnergy += sweepDeltaE;
             
-            if ((s + 1) % 100 == 0 || s + 1 == nEquil)
+            if ((s + 1) % updateStride == 0 || s + 1 == nEquil)
                 emitUpdate(s + 1, currentEnergy, sweepDeltaE, MCSUpdate.Phase.EQUILIBRATION,
                         move.acceptRate(), startTime, null);
         }
@@ -233,7 +237,7 @@ public class MetropolisMC {
                         runningCfSum[l] = freshUOrth[l] * cfEmbCount[l];
                 }
             }
-            if ((nEquil + s + 1) % 100 == 0 || s + 1 == nAvg)
+            if ((nEquil + s + 1) % updateStride == 0 || s + 1 == nAvg)
                 emitUpdate(nEquil + s + 1, currentEnergy, sweepDeltaE, MCSUpdate.Phase.AVERAGING,
                         move.acceptRate(), startTime, sampler.meanCFs());
         }

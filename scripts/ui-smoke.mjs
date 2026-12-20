@@ -53,40 +53,73 @@ try {
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
   await send('Page.navigate', { url: BASE });
   await waitFor(`document.readyState==='complete' && document.querySelectorAll('#systemSelect option').length>0`, 15000, 'systems loaded');
-  check('page loads and systems list populated', true, (await ev(`document.querySelectorAll('#systemSelect option').length`)) + ' systems');
-  check('maps tab removed', !(await ev(`!!document.querySelector('[data-tab=maps]') || !!document.getElementById('runMapBtn')`)));
+  const txt = id => ev(`document.getElementById('${id}').textContent`);
+  const val = (id, v) => ev(`(()=>{const e=document.getElementById('${id}');e.value='${v}';e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'));})()`);
+  const click = id => ev(`document.getElementById('${id}').click()`);
+  const hidden = id => ev(`document.getElementById('${id}').classList.contains('hidden')`);
+
+  check('page loads, systems + composition grid populated',
+    (await ev(`document.querySelectorAll('#systemSelect option').length`)) > 0 && (await ev(`document.querySelectorAll('#compGrid input').length`)) >= 2,
+    (await ev(`document.querySelectorAll('#systemSelect option').length`)) + ' systems');
+  check('old tabs/drawer/maps absent', !(await ev(`!!document.querySelector('.tab, #drawer, [data-tab]')`)));
+  check('empty hint shown before first run', !(await hidden('traceEmpty')));
 
   // ---- validation ----
-  await ev(`document.getElementById('drawerBtn').click(); document.getElementById('tInput').value='-5'; document.getElementById('runBtn').click();`);
-  await sleep(300);
-  check('invalid T shows an error, no job started', /T must be between/.test(await ev(`document.getElementById('errorBanner').textContent`)));
-  await ev(`document.getElementById('tInput').value='1273'`);
+  await val('systemSelect', await ev(`[...document.querySelectorAll('#systemSelect option')].find(o=>o.value.startsWith('Nb-Ti_')).value`));
+  await val('tInput', '1000'); await val('modeSelect', 'remc_exact');
+  await click('runBtn'); await sleep(250);
+  check('REMC with one temperature is rejected', /at least 2/.test(await txt('errorBanner')));
+  await val('modeSelect', 'cmc'); await val('lInput', '99'); await click('runBtn'); await sleep(250);
+  check('L out of range is rejected', /L must be between/.test(await txt('errorBanner')));
+  await val('lInput', '4');
+  await ev(`document.querySelector('#compGrid input').value='0.8'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
+  check('last composition is derived', (await ev(`document.querySelector('#compGrid input:disabled').value`)) === '0.2');
+  await ev(`document.querySelector('#compGrid input').value='1.5'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
+  await click('runBtn'); await sleep(250);
+  check('bad composition is rejected', /Mole fractions/.test(await txt('errorBanner')));
+  await ev(`document.querySelector('#compGrid input').value='0.5'; document.querySelector('#compGrid input').dispatchEvent(new Event('input'));`);
 
-  // ---- run + progress + Stop ----
-  await ev(`document.getElementById('runBtn').click()`);
-  await waitFor(`/sweep|round|Building|Preparing/.test(document.getElementById('runStatus').textContent)`, 20000, 'progress text');
-  check('progress text appears', true, await ev(`document.getElementById('runStatus').textContent`));
-  check('button becomes Stop', (await ev(`document.getElementById('runBtn').textContent`)) === 'Stop');
-  const t0 = Date.now(); await ev(`document.getElementById('runBtn').click()`);
+  // ---- live trace + Stop (long REMC) ----
+  await val('modeSelect', 'remc_exact'); await val('tInput', '800, 1000, 1400'); await val('lInput', '6'); await val('eqInput', '2000'); await val('avInput', '2000');
+  await click('runBtn');
+  await waitFor(`!document.getElementById('traceEmpty').offsetParent`, 30000, 'live trace appears');
+  check('live trace appears while running', true);
+  check('live tag + Stop shown while running', !(await hidden('liveTag')) && (await txt('runBtn')) === 'Stop');
+  check('replica selector lists 3 temperatures', (await ev(`document.querySelectorAll('#repSel option').length`)) === 3);
+  const t0 = Date.now(); await click('runBtn');
   await waitFor(`document.getElementById('runStatus').textContent==='Stopped.'`, 3000, 'Stopped.');
   check('Stop answers within 3 s', true, (Date.now() - t0) + ' ms');
-  check('Run button restored after Stop', (await ev(`document.getElementById('runBtn').textContent`)) === 'Run & Visualize');
+  check('Run restored after Stop', (await txt('runBtn')) === 'Run');
 
-  // ---- full small run ----
-  await ev(`document.getElementById('modeSelect').value='cmc'; document.getElementById('eqInput').value='20'; document.getElementById('avInput').value='40'; document.getElementById('runBtn').click()`);
-  await waitFor(`/^Done/.test(document.getElementById('runStatus').textContent)`, 90000, 'run done');
-  check('run completes and KPIs populate', (await ev(`document.getElementById('kpiE').textContent`)).includes('J/mol'), await ev(`document.getElementById('kpiE').textContent`));
-  for (const tab of ['diffraction', 'curves', 'order']) {
-    await ev(`document.querySelector('[data-tab=${tab}]').click()`); await sleep(250);
-    check(`tab ${tab} renders`, await ev(`!document.getElementById('tab-${tab}').classList.contains('hidden')`));
-  }
-  await ev(`document.getElementById('exportCsvBtn').click()`); await sleep(200);
-  check('CSV export on a populated tab raises no warning', !/Nothing|No /.test(await ev(`document.getElementById('toast').textContent`)));
+  // ---- full small REMC run ----
+  await val('lInput', '4'); await val('eqInput', '40'); await val('avInput', '80'); await click('runBtn');
+  await waitFor(`document.getElementById('runStatus').textContent==='Done.'`, 120000, 'run done');
+  check('summary has values after run', /H.*mix/.test(await txt('summaryBody')) && /J\/mol/.test(await txt('summaryBody')));
+  const m1 = await txt('summaryMeta');
+  await ev(`(()=>{const s=document.getElementById('repSel');s.value='2';s.dispatchEvent(new Event('change'));})()`); await sleep(300);
+  check('replica selector changes the summary', (await txt('summaryMeta')) !== m1, (await txt('summaryMeta')).slice(0, 40));
 
-  // ---- unsupported file ----
-  await ev(`(async()=>{const dt=new DataTransfer();dt.items.add(new File(['x'],'a.pdf',{type:'application/pdf'}));window.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));})()`);
-  await sleep(400);
-  check('unsupported file shows a message', /Unsupported file/.test(await ev(`document.getElementById('errorBanner').textContent`)));
+  // ---- View menu: optional blocks after the run ----
+  await click('viewBtn');
+  for (const k of ['sro', 'curves', 'mp', 'clusters', 'struct', 'diff'])
+    await ev(`(()=>{const c=document.querySelector('[data-view=${k}]'); if(!c.checked){c.checked=true;c.dispatchEvent(new Event('change'));}})()`);
+  await waitFor(`document.getElementById('sroBody').textContent.includes('Nb')`, 15000, '1NN SRO table');
+  check('SRO table rendered from lazy block', true);
+  await waitFor(`document.querySelectorAll('#shReadout .kv-row').length>0`, 20000, 'diffraction block');
+  check('diffraction block rendered (lazy)', true);
+  check('3D species bar rendered', (await ev(`document.querySelectorAll('#speciesBar .sp-pill').length`)) >= 2);
+  check('properties-vs-T has no "needs REMC" note', await hidden('curvesNote'));
+  await ev(`document.querySelector('[data-view=diff]').click()`); await sleep(100);
+  check('unticking a block hides it', await hidden('blk-diff'));
+
+  // ---- CMC full run ----
+  await val('modeSelect', 'cmc'); await val('tInput', '1000'); await click('runBtn');
+  await waitFor(`document.getElementById('runStatus').textContent==='Done.'`, 60000, 'cmc done');
+  await sleep(800);   // blocks render right after the status line
+  check('CMC summary + hidden replica selector', /H.*mix/.test(await txt('summaryBody')) && (await hidden('repSel')));
+  check('curves note shown for CMC', !(await hidden('curvesNote')));
+  for (const e of ['trace', 'series', 'json', 'xyz', 'png']) { await click('exportBtn'); await ev(`document.querySelector('[data-exp=${e}]').click()`); await sleep(150); }
+  check('exports raise no error', await hidden('errorBanner'));
 
   check('no JS/console errors', errors.length === 0, errors.join(' | '));
 } catch (e) { console.log('ERROR ' + e.message); failed++; if (errors.length) console.log(errors.join('\n')); }
