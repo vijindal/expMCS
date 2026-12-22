@@ -39,11 +39,27 @@ class ExpMcsWebServerTest {
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, sysRes.statusCode());
             JsonNode sysJson = MAPPER.readTree(sysRes.body());
-            assertTrue(sysJson.get("cvcfSystems").size() >= 4, "Expected shipped BCC_A2 CVCF systems");
+            assertTrue(sysJson.get("cvcfSystems").size() >= 11, "Expected every Nb-Ti-V-Zr subsystem");
+            JsonNode db = sysJson.get("databases").get(0);
+            assertEquals("Nb-Ti-V-Zr_BCC_A2_T_CVCF", db.get("id").asText());
+            assertEquals(4, db.get("elements").size());
 
-            // 3. POST /api/run/cvcf (Nb-Ti binary, fast L=4)
+            // 2b. GET /api/cec: a subsystem's CECs, extracted from the database
+            var cecRes = client.send(HttpRequest.newBuilder(URI.create(base + "/api/cec?elements=Nb-Zr")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, cecRes.statusCode(), cecRes.body());
+            JsonNode cec = MAPPER.readTree(cecRes.body());
+            assertTrue(cec.get("extracted").asBoolean());
+            assertEquals("Nb-Ti-V-Zr_BCC_A2_T_CVCF[Nb-Zr]", cec.get("source").asText());
+            assertEquals(4, cec.get("terms").size());
+            assertTrue(cec.get("hasTempTerms").asBoolean());
+            var badOrder = client.send(HttpRequest.newBuilder(URI.create(base + "/api/cec?elements=Zr-Nb")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertNotEquals(200, badOrder.statusCode(), "Out-of-order elements must be rejected");
+
+            // 3. POST /api/run/cvcf (Nb-Ti binary named by elements, fast L=4)
             String cvcfBody = MAPPER.writeValueAsString(Map.of(
-                    "systemId", "Nb-Ti_BCC_A2_T_CVCF",
+                    "elements", "Nb-Ti",
                     "mode", "cmc",
                     "L", 4, "T", 1000.0, "nEquil", 20, "nAvg", 40, "seed", 42));
             var runRes = client.send(

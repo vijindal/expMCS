@@ -1,6 +1,7 @@
 package org.ce.model;
 
 import org.ce.model.hamiltonian.CECEntry;
+import org.ce.model.hamiltonian.CecDatabase;
 import org.ce.model.storage.Workspace.SystemId;
 import org.ce.model.storage.DataStore;
 
@@ -46,7 +47,9 @@ public final class ModelSession {
     public final CECEntry cecEntry;
 
     /**
-     * The Hamiltonian ID actually used (strictly forced to end in {@code _CVCF}).
+     * Where the CECs came from: a stored ID ending in {@code _CVCF}, a database ID with
+     * the extracted subsystem in brackets (e.g. {@code Nb-Ti-V-Zr_BCC_A2_T_CVCF[Nb-Ti]}),
+     * or {@link #INLINE_HAMILTONIAN_ID}. See {@link CecDatabase}.
      */
     public final String resolvedHamiltonianId;
 
@@ -96,11 +99,10 @@ public final class ModelSession {
     /**
      * Builds a {@link ModelSession} from a {@link SystemId} and {@link EngineConfig}.
      *
-     * <p>Consolidates everything that previously happened on every calculation call:</p>
-     * <ol>
-     *   <li>Hamiltonian ID resolution (strictly enforced _CVCF suffix)</li>
-     *   <li>Hamiltonian loading ({@link CECEntry} from HamiltonianStore)</li>
-     * </ol>
+     * <p>Consolidates everything that previously happened on every calculation call:
+     * resolving and loading the CECs through {@link CecDatabase#lookup} — a subsystem
+     * of a stored CEC database is extracted from it; any other system loads its own
+     * stored {@code _CVCF} file.</p>
      */
     public static class Builder {
 
@@ -122,22 +124,21 @@ public final class ModelSession {
 
             emit(progressSink, "\n[Workflow] Stage 1: Loading Specifications...");
 
-            // ── Stage 1b: Resolve Hamiltonian ID ──────────────────────────────
-            String baseId = systemId.hamiltonianId();
-            String resolvedId = baseId.endsWith("_CVCF") ? baseId : baseId + "_CVCF";
-            
-            emit(progressSink, "  [Session] Stage 1b: Resolving Hamiltonian ID...");
-            if (!hamiltonianStore.exists(resolvedId)) {
-                throw new IllegalStateException("Required CVCF Hamiltonian file not found: '" + resolvedId + 
-                    "'. Please ensure the Hamiltonian is stored with the _CVCF suffix.");
+            // ── Stage 1b: Resolve the CECs (database subsystem, or own stored file) ──
+            emit(progressSink, "  [Session] Stage 1b: Resolving CECs...");
+            CecDatabase.Resolved resolved = CecDatabase.lookup(hamiltonianStore, systemId);
+            emit(progressSink, "  [Session] ✓ Resolved to '" + resolved.sourceId() + "'");
+            if (resolved.extracted()) {
+                emit(progressSink, "  [Session]   subsystem CECs extracted from database '" + resolved.databaseId() + "'");
+                String ownId = systemId.hamiltonianId().endsWith("_CVCF")
+                        ? systemId.hamiltonianId() : systemId.hamiltonianId() + "_CVCF";
+                if (hamiltonianStore.exists(ownId)) {
+                    LOG.warning("Ignoring stored '" + ownId + "': its elements are covered by CEC database '"
+                            + resolved.databaseId() + "'.");
+                }
             }
-            emit(progressSink, "  [Session] ✓ Resolved to '" + resolvedId + "'");
 
-            // ── Stage 1c: Load and validate Hamiltonian ────────────────────────
-            emit(progressSink, "  [Session] Stage 1c: Loading Hamiltonian...");
-            CECEntry cecEntry = hamiltonianStore.load(resolvedId);
-
-            return assemble(systemId, engineConfig, cecEntry, resolvedId, progressSink);
+            return assemble(systemId, engineConfig, resolved.entry(), resolved.sourceId(), progressSink);
         }
 
         /**

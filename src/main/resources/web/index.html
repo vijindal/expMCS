@@ -11,7 +11,6 @@
   <header class="topbar">
     <div class="brand">
       <span class="dot"></span><strong>expMCS</strong>
-      <select id="systemSelect" class="ctrl"></select>
     </div>
     <div class="actions">
       <div class="dd">
@@ -30,6 +29,7 @@
           <label><input type="checkbox" checked disabled /> Energy trace</label>
           <label><input type="checkbox" checked disabled /> Summary</label>
           <hr />
+          <label><input type="checkbox" data-view="cec" /> CECs of the system</label>
           <label><input type="checkbox" data-view="sro" /> 1NN pair SRO</label>
           <label><input type="checkbox" data-view="curves" /> Properties vs T <span class="muted">(REMC)</span></label>
           <label><input type="checkbox" data-view="mp" /> Multipoint SRO</label>
@@ -43,8 +43,13 @@
 
   <div class="app">
     <aside class="side">
-      <h4>HAMILTONIAN</h4>
+      <h4>SYSTEM</h4>
+      <select id="dbSelect" class="ctrl full hidden" title="CEC database"></select>
+      <div id="elemSel" class="seg el-seg" role="group" aria-label="Elements"></div>
+      <div id="sysInfo" class="sm-txt muted"></div>
+      <h4>CECs</h4>
       <div id="hamInfo" class="mono sm-txt muted"></div>
+      <button id="cecBtn" class="btn ghost sm full" type="button">View CECs</button>
       <h4>ENSEMBLE</h4>
       <select id="modeSelect" class="ctrl full">
         <option value="remc_exact">REMC (T-dependent ECI)</option>
@@ -95,6 +100,17 @@
           <thead><tr><th>Observable</th><th class="r">Value</th><th class="r">± σ</th><th>Unit</th></tr></thead>
           <tbody id="summaryBody"></tbody>
         </table>
+      </section>
+
+      <section class="card hidden" id="blk-cec">
+        <div class="card-hdr"><strong>CECs</strong><span id="cecMeta" class="muted mono sm-txt"></span></div>
+        <div class="sm-txt muted">Read-only. J(T) = a + b·T. Fetched from the stored CEC database; a subsystem's CECs are extracted from it unchanged.</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Term</th><th>Cluster</th><th class="r">a (J/mol)</th><th class="r">b (J/mol·K)</th></tr></thead>
+            <tbody id="cecBody"></tbody>
+          </table>
+        </div>
       </section>
 
       <section class="card hidden" id="blk-sro">

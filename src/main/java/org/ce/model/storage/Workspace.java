@@ -91,9 +91,14 @@ public class Workspace {
     // ID convention: {elements}_{structure}_{model}  e.g. Nb-Ti_BCC_A2_T
     // -------------------------------------------------------------------------
 
+    /** Directory holding every stored Hamiltonian: {@code <root>/hamiltonians/}. */
+    public Path hamiltoniansRoot() {
+        return root.resolve("hamiltonians");
+    }
+
     /** Directory for a Hamiltonian: {@code <root>/hamiltonians/<hamiltonianId>/}. */
     public Path hamiltonianDir(String hamiltonianId) {
-        return root.resolve("hamiltonians").resolve(hamiltonianId);
+        return hamiltoniansRoot().resolve(hamiltonianId);
     }
 
     /** Path to the Hamiltonian JSON: {@code <root>/hamiltonians/<hamiltonianId>/hamiltonian.json}. */

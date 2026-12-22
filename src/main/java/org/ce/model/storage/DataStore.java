@@ -6,7 +6,9 @@ import org.ce.model.hamiltonian.CECEntry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Generic storage class for JSON-serialized data.
@@ -49,8 +51,23 @@ public class DataStore<T> {
      */
     public static class HamiltonianStore extends DataStore<CECEntry> {
 
+        private final Workspace workspace;
+
         public HamiltonianStore(Workspace workspace) {
             super(workspace::hamiltonianFile, CECEntry.class);
+            this.workspace = workspace;
+        }
+
+        /** IDs of every stored Hamiltonian (folders holding a {@code hamiltonian.json}), sorted. */
+        public List<String> listIds() throws IOException {
+            Path dir = workspace.hamiltoniansRoot();
+            if (!Files.isDirectory(dir)) return List.of();
+            try (Stream<Path> dirs = Files.list(dir)) {
+                return dirs.filter(d -> Files.isRegularFile(d.resolve("hamiltonian.json")))
+                        .map(d -> d.getFileName().toString())
+                        .sorted()
+                        .toList();
+            }
         }
     }
 }

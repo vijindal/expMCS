@@ -16,6 +16,7 @@ import org.ce.model.ThermodynamicResult;
 import org.ce.model.cluster.ClusterPrimitives.Vector3D;
 import org.ce.model.hamiltonian.CECEntry;
 import org.ce.model.hamiltonian.CECEvaluator;
+import org.ce.model.hamiltonian.CecDatabase;
 import org.ce.model.mcs.ClusterAnalyzer;
 import org.ce.model.mcs.DiffuseScatteringCalculator;
 import org.ce.model.mcs.LatticeConfig;
@@ -168,23 +169,15 @@ public final class ExpMcsMcpServer {
 
     private Map<String, Object> toolListSystems() throws IOException {
         List<Map<String, Object>> list = new ArrayList<>();
-        Path hamDir = ctx.getWorkspace().hamiltonianDir("_").getParent();
-        if (Files.isDirectory(hamDir)) {
-            try (Stream<Path> dirs = Files.list(hamDir)) {
-                for (Path d : dirs.filter(Files::isDirectory).sorted().toList()) {
-                    String id = d.getFileName().toString();
-                    if (!id.endsWith("_CVCF")) continue;
-                    Path file = d.resolve("hamiltonian.json");
-                    if (!Files.exists(file)) continue;
-                    CECEntry entry = MAPPER.readValue(file.toFile(), CECEntry.class);
-                    if (!"BCC_A2".equalsIgnoreCase(entry.structurePhase)) continue;
-                    list.add(Map.of(
-                            "id", id,
-                            "elements", entry.elements,
-                            "numComp", entry.elements.split("-").length,
-                            "hasTempTerms", entry.hasTemperatureDependentTerms()));
-                }
-            }
+        for (CecDatabase.SystemEntry s : CecDatabase.listSystems(ctx.getHamiltonianStore())) {
+            if (!"BCC_A2".equalsIgnoreCase(s.structure())) continue;   // MCS lattice is BCC only
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", s.id());
+            m.put("elements", String.join("-", s.elements()));
+            m.put("numComp", s.elements().size());
+            m.put("hasTempTerms", s.hasTempTerms());
+            m.put("source", s.databaseId() != null ? "database " + s.databaseId() : "stored file");
+            list.add(m);
         }
         return Map.of("cvcfSystems", list);
     }
@@ -380,10 +373,9 @@ public final class ExpMcsMcpServer {
     private Map<String, Object> toolViewHamiltonian(JsonNode req) throws IOException {
         String sysId = text(req, "systemId", "");
         if (sysId.isBlank()) throw new IllegalArgumentException("systemId is required");
-        if (!sysId.endsWith("_CVCF") && !ctx.getHamiltonianStore().exists(sysId)) {
-            sysId = sysId + "_CVCF";
-        }
-        CECEntry entry = ctx.getHamiltonianStore().load(sysId);
+        if (!sysId.endsWith("_CVCF")) sysId = sysId + "_CVCF";
+        CecDatabase.Resolved resolved = CecDatabase.lookup(ctx.getHamiltonianStore(), parseSystemId(sysId));
+        CECEntry entry = resolved.entry();
         List<Map<String, Object>> terms = new ArrayList<>();
         if (entry.cecTerms != null) {
             for (CECEntry.CECTerm t : entry.cecTerms) {
@@ -399,6 +391,7 @@ public final class ExpMcsMcpServer {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("systemId", sysId);
+        out.put("source", resolved.sourceId());
         out.put("elements", entry.elements);
         out.put("structurePhase", entry.structurePhase);
         out.put("model", entry.model);
@@ -496,7 +489,7 @@ public final class ExpMcsMcpServer {
     private List<Map<String, Object>> toolDefinitions() {
         return List.of(
                 toolDef("list_systems",
-                        "List stored BCC_A2 CVCF Hamiltonians in the expMCS workspace. Call this first before run_cvcf_mc, view_hamiltonian, analyze_cluster_percolation, or scans to obtain valid systemId values and check hasTempTerms (true means b != 0 terms exist and TI requires care).",
+                        "List runnable BCC_A2 CVCF systems: each CEC database (e.g. Nb-Ti-V-Zr) and every subsystem of it (CECs extracted from the database, elements in database order), plus stand-alone stored Hamiltonians. Call this first before run_cvcf_mc, view_hamiltonian, analyze_cluster_percolation, or scans to obtain valid systemId values and check hasTempTerms (true means b != 0 terms exist and TI requires care).",
                         Map.of(), List.of()),
                 toolDef("view_hamiltonian",
                         "Inspect all ECI/CEC terms (name, a, b, numSites, multiplicity, description) and hasTempTerms flag of a stored Hamiltonian (parity with CLI 'view'). Read-only.",
@@ -675,13 +668,17 @@ public final class ExpMcsMcpServer {
             if (cec.hasTemperatureDependentTerms()) warnings.add("Inline CEC has b != 0 terms.");
             return builder.build(new SystemId(cec.elements, st, mod), EngineConfig.MCS, cec, null);
         }
-        String sysId = text(req, "systemId", "Nb-Ti-V-Zr_BCC_A2_T_CVCF");
+        return builder.build(parseSystemId(text(req, "systemId", "Nb-Ti-V-Zr_BCC_A2_T_CVCF")), EngineConfig.MCS, null);
+    }
+
+    /** {@code Nb-Ti_BCC_A2_T_CVCF} -> SystemId(Nb-Ti, BCC_A2, T). */
+    private static SystemId parseSystemId(String sysId) {
         if (sysId.endsWith("_CVCF")) sysId = sysId.substring(0, sysId.length() - 5);
         String[] parts = sysId.split("_");
         String elems = parts[0];
         String struct = parts.length >= 3 ? parts[1] + "_" + parts[2] : "BCC_A2";
         String mod = parts.length >= 4 ? parts[3] : "T";
-        return builder.build(new SystemId(elems, struct, mod), EngineConfig.MCS, null);
+        return new SystemId(elems, struct, mod);
     }
 
     private static Map<String, Object> squareToMap(QuaternarySquareScan.Result r) {

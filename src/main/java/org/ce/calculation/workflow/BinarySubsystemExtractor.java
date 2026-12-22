@@ -1,6 +1,7 @@
 package org.ce.calculation.workflow;
 
 import org.ce.model.hamiltonian.CECEntry;
+import org.ce.model.hamiltonian.SubsystemExtractor;
 
 import java.util.List;
 

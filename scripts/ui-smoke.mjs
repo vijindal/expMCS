@@ -52,20 +52,41 @@ try {
   };
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
   await send('Page.navigate', { url: BASE });
-  await waitFor(`document.readyState==='complete' && document.querySelectorAll('#systemSelect option').length>0`, 15000, 'systems loaded');
+  await waitFor(`document.readyState==='complete' && document.querySelectorAll('#elemSel [data-el]').length>0`, 15000, 'database elements loaded');
   const txt = id => ev(`document.getElementById('${id}').textContent`);
   const val = (id, v) => ev(`(()=>{const e=document.getElementById('${id}');e.value='${v}';e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'));})()`);
   const click = id => ev(`document.getElementById('${id}').click()`);
   const hidden = id => ev(`document.getElementById('${id}').classList.contains('hidden')`);
+  const picked = () => ev(`[...document.querySelectorAll('#elemSel .seg-btn.active')].map(b=>b.dataset.el).join('-')`);
+  // Select exactly these elements: add the wanted ones first so a toggle never drops below 2.
+  const pick = async want => {
+    for (const add of [true, false])
+      await ev(`[...document.querySelectorAll('#elemSel [data-el]')].forEach(b=>{const w=${JSON.stringify(want)}.includes(b.dataset.el), on=b.classList.contains('active'); if(${add} ? (w&&!on) : (!w&&on)) b.click();})`);
+  };
 
-  check('page loads, systems + composition grid populated',
-    (await ev(`document.querySelectorAll('#systemSelect option').length`)) > 0 && (await ev(`document.querySelectorAll('#compGrid input').length`)) >= 2,
-    (await ev(`document.querySelectorAll('#systemSelect option').length`)) + ' systems');
+  check('page loads with the database elements + composition grid',
+    (await picked()) === 'Nb-Ti-V-Zr' && (await ev(`document.querySelectorAll('#compGrid input').length`)) === 4, await picked());
   check('old tabs/drawer/maps absent', !(await ev(`!!document.querySelector('.tab, #drawer, [data-tab]')`)));
   check('empty hint shown before first run', !(await hidden('traceEmpty')));
+  await waitFor(`/51 terms/.test(document.getElementById('hamInfo').textContent)`, 10000, 'quaternary CEC summary');
+  check('full database CECs summarised', /full database/.test(await txt('hamInfo')), await txt('hamInfo'));
+
+  // ---- system selection: a subsystem's CECs come from the database ----
+  await pick(['Nb', 'Ti']);
+  check('picking Nb + Ti gives a binary composition grid', (await picked()) === 'Nb-Ti'
+    && (await ev(`[...document.querySelectorAll('#compGrid label')].map(l=>l.textContent).join('-')`)) === 'Nb-Ti');
+  await waitFor(`/4 terms/.test(document.getElementById('hamInfo').textContent)`, 10000, 'binary CEC summary');
+  check('binary CECs extracted from the database', /extracted from Nb-Ti-V-Zr/.test(await txt('hamInfo')), await txt('hamInfo'));
+  await ev(`document.querySelector('#elemSel [data-el=Ti]').click()`);
+  check('cannot drop below 2 elements', (await picked()) === 'Nb-Ti' && /at least 2/.test(await txt('sysInfo')));
+  await click('cecBtn');
+  await waitFor(`document.querySelectorAll('#cecBody tr').length===4`, 10000, 'CEC table');
+  check('CEC view lists the 4 binary terms with their source', !(await hidden('blk-cec')) && /\[Nb-Ti\]/.test(await txt('cecMeta'))
+    && /6,240\.00/.test(await txt('cecBody')), await txt('cecMeta'));
+  await click('cecBtn');
+  check('CEC view hides again', await hidden('blk-cec'));
 
   // ---- validation ----
-  await val('systemSelect', await ev(`[...document.querySelectorAll('#systemSelect option')].find(o=>o.value.startsWith('Nb-Ti_')).value`));
   await val('tInput', '1000'); await val('modeSelect', 'remc_exact');
   await click('runBtn'); await sleep(250);
   check('REMC with one temperature is rejected', /at least 2/.test(await txt('errorBanner')));
@@ -144,12 +165,12 @@ try {
     const c=document.querySelector('#compGrid input'); c.value='0.3'; c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await send('Page.reload'); await sleep(500);
   await waitFor(`document.readyState==='complete' && document.getElementById('lInput').value==='5'`, 10000, 'inputs restored after reload');
-  const restored = await ev(`JSON.stringify({sys:document.getElementById('systemSelect').value, mode:document.getElementById('modeSelect').value,
+  const restored = await ev(`JSON.stringify({sys:[...document.querySelectorAll('#elemSel .seg-btn.active')].map(b=>b.dataset.el).join('-'), mode:document.getElementById('modeSelect').value,
     t:document.getElementById('tInput').value, L:document.getElementById('lInput').value, seed:document.getElementById('seedInput').value,
     eq:document.getElementById('eqInput').value, av:document.getElementById('avInput').value,
     x0:document.querySelector('#compGrid input').value, xl:document.querySelector('#compGrid input:disabled').value})`);
   const r = JSON.parse(restored);
-  check('inputs restored after reload', r.sys.startsWith('Nb-Ti_') && r.mode === 'cmc' && r.t === '777' && r.L === '5' && r.seed === '9'
+  check('inputs restored after reload', r.sys === 'Nb-Ti' && r.mode === 'cmc' && r.t === '777' && r.L === '5' && r.seed === '9'
     && r.eq === '33' && r.av === '44' && r.x0 === '0.3' && r.xl === '0.7', restored);
   check('site count follows restored L', /250 sites/.test(await txt('siteInfo')));
 

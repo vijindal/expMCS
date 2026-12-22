@@ -6,6 +6,7 @@ import org.ce.model.ModelSession.EngineConfig;
 import org.ce.model.storage.Workspace.SystemId;
 import org.ce.model.storage.DataStore.HamiltonianStore;
 import org.ce.model.hamiltonian.CECEntry;
+import org.ce.model.hamiltonian.CecDatabase;
 import org.ce.model.ThermodynamicResult;
 import org.ce.calculation.CalculationDescriptor.*;
 import org.ce.calculation.CalculationResult;
@@ -306,9 +307,12 @@ public class Main {
         String hamiltonianId = system.hamiltonianId();
 
         try {
-            CECEntry entry = appCtx.getHamiltonianStore().load(hamiltonianId);
+            CecDatabase.Resolved resolved = CecDatabase.lookup(appCtx.getHamiltonianStore(), system);
+            CECEntry entry = resolved.entry();
 
             System.out.println("\n=== HAMILTONIAN: " + hamiltonianId + " ===");
+            if (resolved.extracted())
+                System.out.println("Extracted from CEC database: " + resolved.databaseId());
             System.out.println("Elements: " + entry.elements
                     + " | Structure: " + entry.structurePhase
                     + " | Model: " + entry.model);

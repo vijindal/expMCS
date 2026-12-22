@@ -36,6 +36,10 @@ body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow
 .btn.ghost { background: transparent; }
 .btn.stop { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-fg); font-weight: 600; }
 .btn.full { width: 100%; padding: 7px; }
+.btn.sm { font-size: 11.5px; padding: 4px 8px; }
+.el-seg .seg-btn { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 5px 0; }
+.el-seg .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+.tag { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 3px; background: var(--warn-bg); color: var(--warn-fg); margin-left: 4px; }
 .btn:focus-visible, .seg-btn:focus-visible, .ctrl:focus-visible, .sp-pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
 .app { display: grid; grid-template-columns: 272px 1fr; flex: 1; min-height: 0; }

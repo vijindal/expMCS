@@ -37,11 +37,14 @@ class McsComprehensiveTest {
     @Test
     void embeddingTopologyAndCsrConsistencyBccAndFcc() throws Exception {
         Workspace ws = new Workspace();
-        ModelSession.Builder builder = new ModelSession.Builder(new DataStore.HamiltonianStore(ws));
+        DataStore.HamiltonianStore store = new DataStore.HamiltonianStore(ws);
+        ModelSession.Builder builder = new ModelSession.Builder(store);
+        java.util.Set<String> available = new HashSet<>();
+        for (var s : org.ce.model.hamiltonian.CecDatabase.listSystems(store)) available.add(s.id());
 
         for (String[] sys : new String[][]{{"Nb-Ti", "BCC_A2", "T"}, {"Cu-Au", "FCC_A1", "T"}}) {
             String el = sys[0], st = sys[1], mod = sys[2];
-            if (!new DataStore.HamiltonianStore(ws).exists(el + "_" + st + "_" + mod + "_CVCF")) continue;
+            if (!available.contains(el + "_" + st + "_" + mod + "_CVCF")) continue;
             ModelSession session = builder.build(new SystemId(el, st, mod), EngineConfig.MCS, null);
             MCSGeometry geo = MCSGeometry.build(session, 4, null);
             int N = geo.nSites();

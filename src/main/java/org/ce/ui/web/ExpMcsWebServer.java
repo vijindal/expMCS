@@ -14,6 +14,7 @@ import org.ce.model.ThermodynamicResult;
 import org.ce.model.cluster.ClusterPrimitives.Vector3D;
 import org.ce.model.hamiltonian.CECEntry;
 import org.ce.model.hamiltonian.CECEvaluator;
+import org.ce.model.hamiltonian.CecDatabase;
 import org.ce.model.mcs.ClusterAnalyzer;
 import org.ce.model.mcs.DiffuseScatteringCalculator;
 import org.ce.model.mcs.LatticeConfig;
@@ -96,6 +97,7 @@ public final class ExpMcsWebServer {
         server.createContext("/app.js", ex -> handleStatic(ex, "/web/app.js", "application/javascript; charset=utf-8"));
 
         server.createContext("/api/systems", this::handleSystems);
+        server.createContext("/api/cec", this::handleCec);
         server.createContext("/api/run/cvcf", this::handleRunCvcf);
         server.createContext("/api/run/vij", this::handleRunVij);
 
@@ -156,35 +158,91 @@ public final class ExpMcsWebServer {
 
     private void handleSystems(HttpExchange ex) throws IOException {
         try {
+            var store = ctx.getHamiltonianStore();
+            // The MCS lattice is BCC only, so only BCC_A2 systems are runnable here.
+            List<Map<String, Object>> dbs = new ArrayList<>();
+            for (CecDatabase.Database db : CecDatabase.list(store)) {
+                if (!"BCC_A2".equalsIgnoreCase(db.structure())) continue;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", db.id());
+                item.put("elements", db.elements());
+                item.put("structure", db.structure());
+                item.put("model", db.model());
+                item.put("reference", db.entry().reference);
+                item.put("termCount", db.entry().cecTerms == null ? 0 : db.entry().cecTerms.length);
+                dbs.add(item);
+            }
             List<Map<String, Object>> list = new ArrayList<>();
-            Path hamDir = ctx.getWorkspace().hamiltonianDir("_").getParent();
-            if (Files.isDirectory(hamDir)) {
-                try (Stream<Path> dirs = Files.list(hamDir)) {
-                    for (Path d : dirs.filter(Files::isDirectory).sorted().toList()) {
-                        String id = d.getFileName().toString();
-                        if (!id.endsWith("_CVCF")) continue;
-                        Path file = d.resolve("hamiltonian.json");
-                        if (!Files.exists(file)) continue;
-                        CECEntry entry = MAPPER.readValue(file.toFile(), CECEntry.class);
-                        if (entry.structurePhase == null || !"BCC_A2".equalsIgnoreCase(entry.structurePhase)) continue;
-                        Map<String, Object> item = new LinkedHashMap<>();
-                        item.put("id", id);
-                        item.put("elements", entry.elements);
-                        item.put("structure", entry.structurePhase);
-                        item.put("model", entry.model);
-                        item.put("numComp", entry.elements.split("-").length);
-                        item.put("hasTempTerms", entry.hasTemperatureDependentTerms());
-                        list.add(item);
-                    }
-                }
+            for (CecDatabase.SystemEntry s : CecDatabase.listSystems(store)) {
+                if (!"BCC_A2".equalsIgnoreCase(s.structure())) continue;
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", s.id());
+                item.put("elements", String.join("-", s.elements()));
+                item.put("structure", s.structure());
+                item.put("model", s.model());
+                item.put("numComp", s.elements().size());
+                item.put("hasTempTerms", s.hasTempTerms());
+                item.put("databaseId", s.databaseId());
+                list.add(item);
             }
             Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("databases", dbs);
             resp.put("cvcfSystems", list);
             resp.put("defaultPort", port());
             sendJson(ex, 200, resp);
         } catch (Exception e) {
             sendError(ex, e);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // GET /api/cec?elements=Nb-Ti[&structure=BCC_A2&model=T]
+    // Read-only view of the CECs a run of this system would use. Only reads small
+    // JSON files and renames terms, so it is fast enough for the handler thread.
+    // ------------------------------------------------------------------
+
+    private void handleCec(HttpExchange ex) throws IOException {
+        try {
+            String elements = query(ex, "elements");
+            if (elements == null || elements.isBlank()) throw new IllegalArgumentException("elements is required, e.g. Nb-Ti");
+            String structure = query(ex, "structure") != null ? query(ex, "structure") : "BCC_A2";
+            String model = query(ex, "model") != null ? query(ex, "model") : "T";
+            CecDatabase.Resolved r = CecDatabase.lookup(ctx.getHamiltonianStore(), new SystemId(elements, structure, model));
+            CECEntry e = r.entry();
+            List<Map<String, Object>> terms = new ArrayList<>();
+            for (CECEntry.CECTerm t : e.cecTerms) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", t.name);
+                m.put("label", termLabel(t));
+                m.put("numSites", t.numSites);
+                m.put("a", t.a);
+                m.put("b", t.b);
+                terms.add(m);
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("elements", elements);
+            out.put("source", r.sourceId());
+            out.put("databaseId", r.databaseId());
+            out.put("extracted", r.extracted());
+            out.put("units", e.cecUnits);
+            out.put("hasTempTerms", e.hasTemperatureDependentTerms());
+            out.put("terms", terms);
+            sendJson(ex, 200, out);
+        } catch (Exception e) {
+            sendError(ex, e);
+        }
+    }
+
+    /**
+     * Display text for a term, from its stored description, never from its name (names
+     * are matched only by CECEvaluator). Database descriptions read "v21AD (Nb-Zr I-pair)";
+     * the letters there are the database's, so only the bracketed element text is kept.
+     */
+    private static String termLabel(CECEntry.CECTerm t) {
+        String d = t.description;
+        if (d == null || d.isBlank()) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\S+\\s+\\((.+)\\)$").matcher(d.trim());
+        return m.matches() ? m.group(1) : d.trim();
     }
 
     // ------------------------------------------------------------------
@@ -714,6 +772,12 @@ public final class ExpMcsWebServer {
                 warnings.add("Uploaded CEC contains temperature-dependent (b != 0) terms.");
             }
             return builder.build(new SystemId(cec.elements, st, mod), EngineConfig.MCS, cec, null);
+        }
+        // Preferred: name the elements; CECs come from the database that covers them.
+        String elementsReq = text(req, "elements", null);
+        if (elementsReq != null && !elementsReq.isBlank()) {
+            return builder.build(new SystemId(elementsReq.trim(), text(req, "structure", "BCC_A2"), text(req, "model", "T")),
+                    EngineConfig.MCS, null);
         }
         String sysId = text(req, "systemId", "Nb-Ti-V-Zr_BCC_A2_T_CVCF");
         if (sysId.endsWith("_CVCF")) sysId = sysId.substring(0, sysId.length() - 5);

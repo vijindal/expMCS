@@ -114,7 +114,7 @@ class CliApiRegressionTest {
     }
 
     @Test
-    void viewLoadsStoredCvcfHamiltonianDirectly() {
+    void viewShowsCecsExtractedFromDatabase() {
         PrintStream origOut = System.out;
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         try {
@@ -125,8 +125,10 @@ class CliApiRegressionTest {
         }
         String stdout = outBuf.toString(StandardCharsets.UTF_8);
         assertTrue(stdout.contains("HAMILTONIAN: Nb-Ti_BCC_A2_T_CVCF"));
-        assertTrue(stdout.contains("e22AB") && stdout.contains("3120.000000"));
-        assertTrue(stdout.contains("e21AB") && stdout.contains("6240.000000"));
+        // Nb-Ti has no file of its own: its CECs are extracted from the Nb-Ti-V-Zr database.
+        assertTrue(stdout.contains("Extracted from CEC database: Nb-Ti-V-Zr_BCC_A2_T_CVCF"), stdout);
+        assertTrue(stdout.contains("v22AB") && stdout.contains("3120.000000"), stdout);
+        assertTrue(stdout.contains("v21AB") && stdout.contains("6240.000000"), stdout);
     }
 
     @Test

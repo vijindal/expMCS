@@ -415,5 +415,6 @@
   "cecUnits": "J/mol",
   "reference": "Nb-Ti-V-Zr CVCF quaternary BCC_A2 T model",
   "notes": "CVCF CEC with temperature-dependent interactions for Nb-Ti-V-Zr system",
-  "ncf": 51
+  "ncf": 51,
+  "database": true
 }

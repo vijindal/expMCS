@@ -64,7 +64,8 @@ org.ce
 │   │   ├─ LatticeConfig     Atomic occupation array; mutable supercell state
 │   │   ├─ Embeddings, LatticeDecomposer, McsSuggester
 │   │   └─ McSimulationEngine, ReplicaExchangeEngine, SemiGrandCanonicalEngine
-│   ├─ hamiltonian/          CECEntry (+CECTerm), CECEvaluator
+│   ├─ hamiltonian/          CECEntry (+CECTerm), CECEvaluator, CecDatabase (where a
+│   │                        system's CECs come from), SubsystemExtractor
 │   └─ storage/              Workspace (paths, SystemId), InputLoader
 │
 ├─ calculation/              Public API, vocabulary, discovery, dispatch
@@ -74,7 +75,6 @@ org.ce
 │   ├─ CalculationResult, QuantityDescriptor, ResultFormatter
 │   └─ workflow/
 │       ├─ CalculationService        calculate/calculateScan + execute
-│       ├─ CECManagementWorkflow     Hamiltonian scaffold/load/save
 │       └─ thermo/ ThermodynamicWorkflow, MCSStatisticsProcessor
 │
 └─ ui/
@@ -149,9 +149,9 @@ state for one (elements, structure, model, engine) identity:
 | `resolvedHamiltonianId` | `String` | actual Hamiltonian ID used, or `<inline>` |
 | `engineConfig` | `EngineConfig` | `MCS` (the only value) |
 
-**Built by** `ModelSession.Builder.build(systemId, engineConfig, progressSink)`:
-1. Resolves the Hamiltonian ID — always the `_CVCF`-suffixed form
-2. Loads and validates it from the Hamiltonian store
+**Built by** `ModelSession.Builder.build(systemId, engineConfig, progressSink)`, which
+gets the CECs from `CecDatabase.lookup` (see "CEC databases" below) and checks every
+term is finite.
 
 An overload `build(systemId, engineConfig, cecEntry, progressSink)` takes a
 caller-supplied `CECEntry` and skips the store — used by the JSON API when an
@@ -233,13 +233,44 @@ an HTTP handler thread; run them inside a `Job`.
 
 ---
 
+## CEC databases — where a system's CECs come from
+
+`model/hamiltonian/CecDatabase` is the one place that decides this. The session builder,
+CLI `view`, MCP `list_systems`/`view_hamiltonian` and the web UI (`/api/systems`,
+`/api/cec`) all call it, so every frontend gets the same numbers for the same system.
+
+- A stored Hamiltonian with `"database": true` in its JSON is a **CEC database**. Today
+  that is `Nb-Ti-V-Zr_BCC_A2_T_CVCF` (Jindal & Lele 2025).
+- Any subsystem of a database's elements (2 or more, same structure/model) is
+  **extracted** from it with `SubsystemExtractor`. CVCF CECs are inherited unchanged
+  (Eq. 30), so this is extraction, never transformation. The session's
+  `resolvedHamiltonianId` then reads e.g. `Nb-Ti-V-Zr_BCC_A2_T_CVCF[Nb-Ti]`.
+- **No file is kept per subsystem.** A stored file for an element set a database covers
+  is ignored (with a log warning). The old per-subsystem files were moved to
+  `data/CEWorkbench/archive/hamiltonians/`: the Nb-Zr one had unresolvable term names
+  (every run with it had zero interactions) and the V-Zr one had different values from
+  the database.
+- **Elements must be in the database's order** (`Nb-Ti`, not `Ti-Nb`). CVCF letters
+  A, B, C, … follow that order and some callers still pass composition positionally, so
+  any other order is rejected, never silently reordered.
+- An element set no database covers (`Al-Nb-Ti-V`, `Mo-Nb-Ta`) loads its own stored file.
+  Two databases covering the same elements is an error.
+- `CecDatabaseTest` checks that all 11 Nb-Ti-V-Zr subsystems resolve and pass
+  `EciValidator`.
+
+User-supplied CECs (inline, `Builder.build(..., cecEntry, ...)`) are a separate path and
+are not affected.
+
+---
+
 ## Workspace location
 
 ```
 ~/CEWorkbench/              (default, or ./data/CEWorkbench/ if it exists locally)
  ├─ inputs/clus/            cluster coordinate files
  ├─ inputs/sym/             symmetry group files
- └─ hamiltonians/<id>/hamiltonian.json
+ ├─ hamiltonians/<id>/hamiltonian.json   CEC databases + stand-alone systems only
+ └─ archive/hamiltonians/   superseded per-subsystem files (never read)
 ```
 
 `new Workspace()` picks `./data/CEWorkbench/` if it exists, otherwise `~/CEWorkbench/`. Use `appCtx.getWorkspace()` to get paths — do not construct paths manually.
@@ -281,6 +312,9 @@ private static void emit(Consumer<String> sink, String msg) {
   `CalculationService.getOrBuildSession` — its cache key would collide with the
   stored-Hamiltonian session for the same system.
 - Do not run calculations on an HTTP handler thread — start a `Job` and stream its events.
+- Do not add a stored Hamiltonian for a subsystem of a CEC database, and do not load
+  Hamiltonians straight from `HamiltonianStore` in a frontend — go through
+  `CecDatabase.lookup` so every caller gets the same CECs.
 
 ---
 
@@ -559,7 +593,8 @@ request only attempts that pair's own `SQUARE_EDGE_BINARY` points, mirroring
 | `calculation/workflow/TernaryPlotRenderer.java` | Shells out to `scripts/isothermal_section.py` (mpltern) to render a grid result to PNG |
 | `ui/cli/QuaternarySquareCommand.java` | JSON API for quaternary square-plot scans (`quaternary_square` subcommand); always returns two fixed slot-order results (A-B-C-D, A-B-D-C), each with its own optional `"render":true` PNG |
 | `calculation/workflow/QuaternarySquareScan.java` | In-process quaternary (X,Y)-square composition sweep; region taxonomy INTERIOR/SQUARE_EDGE_BINARY/CORNER (no EDGE — see the square-plot section above) |
-| `calculation/workflow/SubsystemExtractor.java` | Extracts a sub-Hamiltonian for any N-of-M element subset; the shared engine behind `BinarySubsystemExtractor` |
+| `model/hamiltonian/SubsystemExtractor.java` | Extracts a sub-Hamiltonian for any N-of-M element subset; the engine behind `CecDatabase` and `BinarySubsystemExtractor` |
+| `model/hamiltonian/CecDatabase.java` | Decides where a system's CECs come from: database subsystem extraction, or a stand-alone stored file |
 | `calculation/workflow/SquarePlotRenderer.java` | Shells out to `scripts/square_section.py` (plain matplotlib) to render a square-plot grid result to PNG |
 | `ExpMcsContext.java` | App wiring — how layers connect |
 

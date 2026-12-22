@@ -1,7 +1,6 @@
-package org.ce.calculation.workflow;
+package org.ce.model.hamiltonian;
 
 import org.ce.model.cluster.CvCfBasis;
-import org.ce.model.hamiltonian.CECEntry;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,20 +19,16 @@ import java.util.regex.Pattern;
  * subset, renamed to that subsystem's own letter assignment (A,B,... in the
  * subsystem's own element order).</p>
  *
- * <p>This is the engine behind {@link BinarySubsystemExtractor} (2-of-N),
- * used so a composition-grid scan can fall back to solving the true
- * lower-order CVM problem at a boundary of the parent composition space,
- * rather than evaluating the parent Hamiltonian at a zero-composition point
- * — CVM's cluster probabilities are continuous functions of composition,
- * and the parent solve can be numerically fragile near such a boundary
- * even though the physical answer only involves fewer elements (see
- * CLAUDE.md's near-edge non-convergence discussion). The true lower-order
- * problem has a much smaller configuration space and solves far more
- * reliably. Implemented for an arbitrary subset size (not just 2-of-N)
- * since the renaming/canonicalisation logic doesn't care how many elements
- * are kept.</p>
+ * <p>Two callers rely on it. {@link CecDatabase} uses it to serve any subsystem
+ * of a stored CEC database (e.g. Nb-Ti from Nb-Ti-V-Zr), so no separate file is
+ * kept per subsystem. The composition-grid scans use it (through
+ * {@code BinarySubsystemExtractor}) to solve the true lower-order problem at a
+ * boundary of the parent composition space instead of evaluating the parent
+ * Hamiltonian at a zero-composition point. Implemented for an arbitrary subset
+ * size (not just 2-of-N) since the renaming/canonicalisation logic doesn't care
+ * how many elements are kept.</p>
  */
-final class SubsystemExtractor {
+public final class SubsystemExtractor {
 
     private SubsystemExtractor() {}
 
@@ -80,7 +75,7 @@ final class SubsystemExtractor {
      *         2 or more entries than {@code parentElements}, or no matching
      *         terms are found
      */
-    static CECEntry extract(CECEntry parentEntry, List<String> parentElements, List<String> subsetElements) {
+    public static CECEntry extract(CECEntry parentEntry, List<String> parentElements, List<String> subsetElements) {
         if (subsetElements.size() < 2 || subsetElements.size() > parentElements.size()) {
             throw new IllegalArgumentException("Subset must have between 2 and " + parentElements.size()
                     + " elements, got " + subsetElements);

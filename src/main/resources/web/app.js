@@ -1,8 +1,12 @@
 const SPECIES_COLORS = ['#2563eb', '#d97706', '#059669', '#9333ea', '#dc2626', '#0891b2'];
 const $ = id => document.getElementById(id);
 
-let systems = [];
-let state = null;            // last result payload (+ lazily attached blocks: order fields, supercell, xyz, diffraction)
+let databases = [];          // CEC databases from /api/systems (BCC_A2)
+let db = null;               // selected database
+let selEls = [];             // selected elements, always in the database's order
+let cecInfo = null;          // /api/cec payload for selEls
+let cecReq = 0;              // guards against out-of-order /api/cec replies
+let state = null;           // last result payload (+ lazily attached blocks: order fields, supercell, xyz, diffraction)
 let runEnd = null;          // null while idle/running; 'done' | 'stopped' | 'failed' after a run
 let trace = null;            // live energy trace: {temps, nEq, total, xLabel, steps, eq, E[replica][]}
 let rep = 0;                 // selected replica index (ascending T)
@@ -81,18 +85,75 @@ function setRunning(on) {
 }
 
 // ------------------------------------------------------------------ inputs
-const curSystem = () => systems.find(s => s.id === $('systemSelect').value);
-const elementsOf = s => s.elements.split('-');
+// ------------------------------------------------------------------ system (elements from a CEC database)
+const dbName = d => d.elements.join('-');
+function setDatabase(id) {
+  db = databases.find(d => d.id === id) || databases[0] || null;
+  $('dbSelect').value = db ? db.id : '';
+  selEls = db ? [...db.elements] : [];
+  buildElements();
+}
+function buildElements() {
+  const box = $('elemSel');
+  if (!db) { box.innerHTML = ''; $('sysInfo').textContent = 'No CEC database found in the workspace.'; return; }
+  box.innerHTML = db.elements.map(e =>
+    `<button type="button" class="seg-btn${selEls.includes(e) ? ' active' : ''}" data-el="${e}" aria-pressed="${selEls.includes(e)}">${e}</button>`).join('');
+  box.querySelectorAll('[data-el]').forEach(b => b.onclick = () => toggleElement(b.dataset.el));
+  $('sysInfo').textContent = `${db.structure} · ${db.model} model · CECs from the ${dbName(db)} database. Pick 2–${db.elements.length} elements.`;
+  buildComposition();
+}
+function toggleElement(el) {
+  if (activeJob) return;
+  const on = selEls.includes(el);
+  if (on && selEls.length <= 2) { $('sysInfo').textContent = 'A system needs at least 2 elements.'; return; }
+  const want = on ? selEls.filter(e => e !== el) : [...selEls, el];
+  selEls = db.elements.filter(e => want.includes(e));          // keep database order
+  clearErrors(); buildElements(); saveInputs();
+}
+async function loadCec() {
+  const my = ++cecReq, els = selEls.join('-');
+  cecInfo = null; $('hamInfo').textContent = els ? `${els} · loading…` : ''; renderCec();
+  if (!els) return;
+  try {
+    const res = await fetch(`/api/cec?elements=${encodeURIComponent(els)}&structure=${db.structure}&model=${db.model}`);
+    const data = await res.json();
+    if (my !== cecReq) return;
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    cecInfo = data;
+    $('hamInfo').innerHTML = `${els} · ${data.terms.length} terms · ${data.extracted ? 'extracted from ' + dbName(db) : 'full database'}`
+      + (data.hasTempTerms ? '<span class="tag" title="Some CECs depend on temperature: J(T) = a + b·T">T-dependent</span>' : '');
+  } catch (e) {
+    if (my !== cecReq) return;
+    $('hamInfo').textContent = `${els} · CECs unavailable`;
+    setBanner('errorBanner', 'Could not load CECs: ' + e.message);
+  }
+  renderCec();
+}
+function renderCec() {
+  $('blk-cec').classList.toggle('hidden', !view.cec);
+  $('cecBtn').textContent = view.cec ? 'Hide CECs' : 'View CECs';
+  if (!view.cec) return;
+  if (!cecInfo) { $('cecMeta').textContent = ''; $('cecBody').innerHTML = '<tr><td colspan="4" class="muted">Loading…</td></tr>'; return; }
+  $('cecMeta').textContent = `${cecInfo.elements} · ${cecInfo.source} · ${cecInfo.units || 'J/mol'}`;
+  // Zero terms are listed too: an explicit 0 from the database, not a missing value.
+  $('cecBody').innerHTML = cecInfo.terms.map(t =>
+    `<tr><td>${t.name}</td><td class="muted">${t.label || (t.numSites ? t.numSites + '-site' : '')}</td><td class="r">${fmtDec(t.a, 2)}</td><td class="r${num(t.b) ? '' : ' muted'}">${fmtDec(t.b, 4)}</td></tr>`).join('');
+}
+function setView(k, on) {
+  view[k] = on;
+  const cb = document.querySelector(`[data-view="${k}"]`); if (cb) cb.checked = on;
+  try { localStorage.setItem('expmcs-view', JSON.stringify(view)); } catch { /* storage unavailable */ }
+}
 
 function buildComposition() {
-  const s = curSystem(); if (!s) return;
-  const els = elementsOf(s), K = els.length;
+  const els = selEls, K = els.length;
+  if (!K) { $('compGrid').innerHTML = ''; $('compHint').textContent = ''; return; }
   $('compGrid').innerHTML = els.map((e, i) =>
     `<div><label>${e}</label><input class="ctrl mono" data-i="${i}" ${i === K - 1 ? 'disabled' : ''} value="${(1 / K).toFixed(4)}"></div>`).join('');
   $('compGrid').querySelectorAll('input:not(:disabled)').forEach(inp => inp.addEventListener('input', syncLastComp));
   $('compHint').textContent = `${els[K - 1]} = 1 − Σ others`;
-  $('hamInfo').textContent = `${s.id.replace(/_CVCF$/, '')} · ${K} species`;
   syncLastComp();
+  loadCec();
 }
 function compValues() {
   const ins = [...$('compGrid').querySelectorAll('input')];
@@ -124,6 +185,7 @@ function clearErrors() {
 function checkInputs() {
   const remc = $('modeSelect').value.startsWith('remc');
   const fail = (msg, ...els) => { els.forEach(el => el && el.classList.add('bad')); if (els[0]) els[0].focus(); return msg; };
+  if (!db || selEls.length < 2) return fail('Pick at least 2 elements.');
   for (const [id, name, lo, hi, int] of [['lInput', 'L', 2, 12, true], ['eqInput', 'Equilibration sweeps', 10, 5000, true], ['avInput', 'Averaging sweeps', 10, 5000, true]]) {
     const v = Number($(id).value);
     if ($(id).value === '' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v)))
@@ -154,7 +216,8 @@ async function run() {
   if (bad) { setBanner('errorBanner', bad); $('runStatus').textContent = ''; return; }
   const mode = $('modeSelect').value, ts = parseTemps();
   const body = {
-    systemId: $('systemSelect').value, mode, composition: compValues().map(v => Math.max(0, v)),
+    elements: selEls.join('-'), structure: db.structure, model: db.model,
+    mode, composition: compValues().map(v => Math.max(0, v)),
     T: ts[0], L: Number($('lInput').value), seed: Number($('seedInput').value),
     nEquil: Number($('eqInput').value), nAvg: Number($('avInput').value),
   };
@@ -304,7 +367,7 @@ function setSnapLabels() {
   });
 }
 async function updateBlocks() {
-  setSnapLabels();
+  setSnapLabels(); renderCec();
   for (const k of Object.keys(CARD)) $(CARD[k]).classList.toggle('hidden', !view[k]);
   if (!state) { clearBlocks(); return; }
   const myRep = rep, myId = state.resultId;
@@ -413,7 +476,7 @@ function saveInputs() {
   try {
     const remc = $('modeSelect').value.startsWith('remc');
     localStorage.setItem(INPUTS_KEY, JSON.stringify({
-      system: $('systemSelect').value, mode: $('modeSelect').value,
+      db: db ? db.id : null, elements: selEls, mode: $('modeSelect').value,
       comp: [...$('compGrid').querySelectorAll('input:not(:disabled)')].map(i => i.value),
       t: { remc_exact: remc ? $('tInput').value : tVals.remc_exact, cmc: remc ? tVals.cmc : $('tInput').value },
       L: $('lInput').value, seed: $('seedInput').value, eq: $('eqInput').value, av: $('avInput').value }));
@@ -422,7 +485,14 @@ function saveInputs() {
 function restoreInputs() {
   let p; try { p = JSON.parse(localStorage.getItem(INPUTS_KEY)); } catch { p = null; }
   if (!p || typeof p !== 'object') return;
-  if (systems.some(s => s.id === p.system)) { $('systemSelect').value = p.system; buildComposition(); }
+  if (p.db && databases.some(d => d.id === p.db) && p.db !== (db && db.id)) setDatabase(p.db);
+  // Older saves stored a system ID such as "Nb-Ti_BCC_A2_T_CVCF"; take its elements.
+  const want = Array.isArray(p.elements) ? p.elements
+    : (typeof p.system === 'string' ? p.system.split('_')[0].split('-') : null);
+  if (db && want) {
+    const els = db.elements.filter(e => want.includes(e));
+    if (els.length >= 2 && els.length === new Set(want).size) { selEls = els; buildElements(); }
+  }
   const ins = [...$('compGrid').querySelectorAll('input:not(:disabled)')];
   if (Array.isArray(p.comp) && p.comp.length === ins.length) { ins.forEach((el, i) => { el.value = String(p.comp[i]); }); syncLastComp(); }
   if (p.mode === 'remc_exact' || p.mode === 'cmc') $('modeSelect').value = p.mode;
@@ -436,15 +506,18 @@ async function init() {
   loadView();
   try {
     const data = await (await fetch('/api/systems')).json();
-    systems = data.cvcfSystems || [];
-    $('systemSelect').innerHTML = systems.map(s => `<option value="${s.id}">${s.elements} · ${s.structure}</option>`).join('');
-    const def = systems.find(s => s.id.startsWith('Nb-Ti-V-Zr_')); if (def) $('systemSelect').value = def.id;
+    databases = data.databases || [];
+    $('dbSelect').innerHTML = databases.map(d => `<option value="${d.id}">${dbName(d)} · ${d.structure} database</option>`).join('');
+    $('dbSelect').classList.toggle('hidden', databases.length < 2);
   } catch (e) { setBanner('errorBanner', 'Failed to load systems: ' + e.message); }
-  buildComposition(); restoreInputs(); applyMode(); updateSiteInfo(); wire(); refreshAll(); animate();
+  const def = databases.find(d => d.id.startsWith('Nb-Ti-V-Zr_'));
+  setDatabase(def ? def.id : (databases[0] && databases[0].id));
+  restoreInputs(); applyMode(); updateSiteInfo(); wire(); refreshAll(); animate();
 }
 
 function wire() {
-  $('systemSelect').onchange = () => { buildComposition(); clearErrors(); };
+  $('dbSelect').onchange = () => { if (activeJob) { $('dbSelect').value = db.id; return; } setDatabase($('dbSelect').value); clearErrors(); saveInputs(); };
+  $('cecBtn').onclick = () => { setView('cec', !view.cec); renderCec(); };
   document.querySelector('.side').addEventListener('input', clearErrors);
   document.querySelector('.side').addEventListener('change', clearErrors);
   document.querySelector('.side').addEventListener('input', saveInputs);

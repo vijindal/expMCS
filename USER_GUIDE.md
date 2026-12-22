@@ -244,9 +244,25 @@ data/CEWorkbench/            (or ~/CEWorkbench/)
  │   ├─ clus/                cluster geometry, e.g. BCC_A2-T.txt
  │   └─ sym/                 symmetry operations, e.g. BCC_A2-SG.txt
  └─ hamiltonians/
-     └─ Nb-Ti_BCC_A2_T_CVCF/
-         └─ hamiltonian.json      ← ECI values
+     └─ Nb-Ti-V-Zr_BCC_A2_T_CVCF/
+         └─ hamiltonian.json      ← the CEC database (ECI values)
 ```
+
+### Subsystems come from the CEC database
+
+`Nb-Ti-V-Zr_BCC_A2_T_CVCF` is marked as a **CEC database** (`"database": true`).
+Pick any 2, 3 or 4 of its elements — `Nb-Ti`, `Ti-V-Zr`, … — and expMCS extracts that
+subsystem's CECs from it. In the CVCF basis lower-order CECs carry over unchanged,
+so nothing is recalculated, and there is no separate file per subsystem.
+
+List the elements in the database's order (`Nb-Ti-V-Zr`): `Nb-Zr` works, `Zr-Nb` is
+rejected with a message giving the right order. To see a subsystem's CECs:
+
+```bash
+./gradlew run --args="view Nb-Zr BCC_A2 T"
+```
+
+In the app window, tick the elements under **System** and press **View CECs**.
 
 expMCS looks for this directory in order:
 
@@ -296,18 +312,9 @@ To calculate a system with no shipped ECIs:
 2. Obtain ECIs — typically by fitting to first-principles energies with a
    cluster-expansion tool, then converting to the CVCF basis in J/mol.
 3. Create `hamiltonians/<elements>_<structure>_<model>_CVCF/hamiltonian.json`
-   with those values.
-
-`type1b` will scaffold an empty ECI file for you:
-
-```bash
-./gradlew run --args="type1b Nb-Ti FCC_A1 T"
-```
-
-> **Known gap.** `type1b` writes the directory *without* the `_CVCF` suffix,
-> but the calculator only loads `..._CVCF`. Rename the directory (and keep the
-> term names) before calculating, or write the file directly at the `_CVCF`
-> path.
+   with those values. Add `"database": true` if its subsystems should be served
+   from it. Don't add a file for a subsystem of an existing database: it would be
+   ignored.
 
 Passing ECIs **inline** through the [JSON API](API.md) avoids the file layout
 entirely, and is the better route when another program generates them.
@@ -316,11 +323,15 @@ entirely, and is the better route when another program generates them.
 
 ## Troubleshooting
 
-### "Required CVCF Hamiltonian file not found"
+### "No CECs for … no CEC database covers these elements"
 
-There are no ECIs for that system. Check the exact directory name — it must end
-in `_CVCF`, e.g. `Nb-Ti_BCC_A2_T_CVCF`. See
-[Adding a new system](#adding-a-new-system).
+There are no ECIs for that system: no database contains all its elements, and
+there is no stored `<elements>_<structure>_<model>_CVCF` file. Check the element
+symbols. See [Adding a new system](#adding-a-new-system).
+
+### "Elements must be distinct and listed in the CEC database's order"
+
+Reorder the elements as the message says, e.g. `Nb-Zr` instead of `Zr-Nb`.
 
 ### "Failed to load cluster file"
 

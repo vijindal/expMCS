@@ -1,5 +1,7 @@
 package org.ce.model.hamiltonian;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 /**
  * Represents a Cluster Expansion Coefficient (CEC) database entry.
  *
@@ -46,6 +48,14 @@ public class CECEntry {
      * Number of correlation functions (ncf).
      */
     public int ncf;
+
+    /**
+     * {@code true} marks this stored Hamiltonian as a CEC database: any subsystem
+     * of its elements is served from it by extraction (see {@link CecDatabase}),
+     * so no separate file is kept per subsystem. Absent (null) on ordinary entries.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean database;
 
     /**
      * Returns {@code true} if any term has a non-zero temperature coefficient ({@code b != 0}).
