@@ -23,7 +23,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Main entry point for the CE Workbench CLI.
+ * Main entry point for the expMCS CLI.
  *
  * <p>Result formatting delegates to {@link ResultFormatter} (shared with GUI).
  * Quantity availability is determined via {@link QuantityDescriptor} (shared with GUI).</p>
@@ -122,7 +122,7 @@ public class Main {
             double temp      = Double.parseDouble(args[4]);
 
             String lastArg = args[args.length - 1];
-            Property requestedProp = engine.isMcs() ? Property.ENTHALPY : Property.GIBBS_ENERGY;
+            Property requestedProp = Property.ENTHALPY;
             int compEndIndex = args.length;
 
             if (lastArg.equalsIgnoreCase("G") || lastArg.equalsIgnoreCase("H") || lastArg.equalsIgnoreCase("S")) {
@@ -186,7 +186,7 @@ public class Main {
         int numComponents = elements.split("-").length;
 
         System.out.println("================================================================================");
-        System.out.println("                    CE THERMODYNAMICS WORKBENCH");
+        System.out.println("                                  expMCS");
         System.out.println("================================================================================");
         System.out.println("Mode      : " + mode);
         System.out.println("System    : " + elements + "  /  " + structure + "  /  " + model);
@@ -239,7 +239,7 @@ public class Main {
                     }
                 }
 
-                Property scanProperty = engine.isMcs() ? Property.ENTHALPY : Property.GIBBS_ENERGY;
+                Property scanProperty = Property.ENTHALPY;
                 List<ThermodynamicResult> results = service.calculateScan(
                         session, scan, scanProperty, CalculationService.McsParams.DEFAULT, sink, null);
                 printResult(new CalculationResult.Grid(List.of(results)));
@@ -291,11 +291,12 @@ public class Main {
 
     private static void printCalcMinUsage(java.io.PrintStream out) {
         out.println(
-                "Usage: calc_min <elements> <structure> <model> <temp> <El>=<x> [<El>=<x> ...] [G|H|S] [--verbose]\n" +
+                "Usage: calc_min <elements> <structure> <model> <temp> <El>=<x> [<El>=<x> ...] [--verbose]\n" +
                 "                 [--engine MCS] [L=<n>] [nEquil=<n>] [nAvg=<n>]\n" +
                 "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5\n" +
-                "  e.g.  calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S\n" +
+                "  e.g.  calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25\n" +
                 "  e.g.  calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 --engine MCS L=8 nEquil=1000 nAvg=2000\n" +
+                "  A single point gives H, its error, Cp and SRO. G and S need a temperature scan.\n" +
                 "  Model must be the bare model name (e.g. 'T'); the '_CVCF' suffix is applied internally.\n" +
                 "  Any element may be omitted; its fraction is derived as 1 - sum(given).");
     }
@@ -353,15 +354,8 @@ public class Main {
                         mcsParams.L(), mcsParams.nEquil(), mcsParams.nAvg()));
             }
             System.out.println();
-            Consumer<org.ce.model.ProgressEvent> eventSink = verbose ? ev -> {
-                if (ev instanceof org.ce.model.ProgressEvent.CvmIteration it) {
-                    System.out.printf("  [ITER %d] G=%.6f H=%.6f S=%.6f gradNorm=%.6e cfs=%s%n",
-                            it.iteration, it.gibbsEnergy, it.enthalpy, it.entropy, it.gradientNorm,
-                            java.util.Arrays.toString(it.cfs));
-                }
-            } : null;
             ThermodynamicResult result =
-                    service.calculate(session, conditions, requestedProp, mcsParams, sink, eventSink);
+                    service.calculate(session, conditions, requestedProp, mcsParams, sink, null);
             printResult(new CalculationResult.Single(result));
 
         } catch (Exception e) {

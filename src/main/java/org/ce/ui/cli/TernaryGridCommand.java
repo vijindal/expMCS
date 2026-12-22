@@ -42,8 +42,8 @@ import java.util.List;
  *
  * <p>Request shape:</p>
  * <pre>
- * {"system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"CVM"},
- *  "calculation": "GIBBS_ENERGY",
+ * {"system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
+ *  "calculation": "ENTHALPY",
  *  "temperature": 1273,
  *  "n": 20,
  *  "render": true}
@@ -163,7 +163,7 @@ public final class TernaryGridCommand {
         sys.put("structure", "BCC_A2");
         sys.put("model", "T");
         sys.put("engine", "MCS");
-        req.put("calculation", "GIBBS_ENERGY");
+        req.put("calculation", "ENTHALPY");
         req.put("temperature", 1273);
         req.put("n", 20);
         req.put("render", false);
@@ -189,8 +189,8 @@ public final class TernaryGridCommand {
         ArrayNode fields = out.putArray("fields");
         fields.add("system.elements: exactly 3 elements, e.g. 'Nb-Ti-V' (required)");
         fields.add("system.structure, system.model: as in 'api' (required)");
-        fields.add("system.engine: 'MCS' (default 'MCS')");
-        fields.add("calculation: GIBBS_ENERGY | ENTHALPY | ENTROPY | SRO, default GIBBS_ENERGY");
+        fields.add("system.engine: 'MCS' (the only engine), default 'MCS'");
+        fields.add("calculation: ENTHALPY | SRO, default ENTHALPY. GIBBS_ENERGY and ENTROPY need a temperature scan and give no values on a single-temperature grid");
         fields.add("pair: required when calculation is 'SRO' - a 2-element array of element names "
                 + "from system.elements, e.g. [\"Nb\",\"Ti\"] (1st-neighbour pair SRO only)");
         fields.add("temperature: fixed temperature in K (required)");
@@ -229,7 +229,7 @@ public final class TernaryGridCommand {
 
         String calcName = req.hasNonNull("calculation")
                 ? req.get("calculation").asText().trim().toUpperCase()
-                : Property.GIBBS_ENERGY.name();
+                : Property.ENTHALPY.name();
 
         TernaryGridScan.Quantity quantity;
         if ("SRO".equals(calcName)) {

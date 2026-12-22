@@ -348,7 +348,6 @@ public class ThermodynamicWorkflow {
                 Double.NaN, // S requires Thermodynamic Integration
                 stats.stdHmixPerSite(),
                 stats.heatCapacity(),
-                null,
                 r.getAvgCFs(),
                 stats.stdCFs(),
                 property);

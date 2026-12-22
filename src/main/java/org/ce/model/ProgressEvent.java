@@ -19,9 +19,9 @@ public abstract class ProgressEvent {
      * data.
      */
     public static final class EngineStart extends ProgressEvent {
-        /** "MCS" or "CVM". */
+        /** Engine name ("MCS"). */
         public final String engineType;
-        /** Total sweep count for MCS; 0 for CVM (unknown upfront). */
+        /** Total sweep count. */
         public final int totalSteps;
 
         public EngineStart(String engineType, int totalSteps) {
@@ -78,40 +78,6 @@ public abstract class ProgressEvent {
             this.equilibration = equilibration;
             this.temperatures = temperatures;
             this.energyPerSite = energyPerSite;
-        }
-    }
-
-    /**
-     * One Newton-Raphson iteration — emitted by CVM post-hoc from the stored
-     * iteration
-     * trace after convergence.
-     *
-     * <p>
-     * Note: on solver failure {@code CVMGibbsModel.evaluate()} throws before the
-     * trace
-     * is readable, so chart events are only emitted on successful convergence.
-     * </p>
-     */
-    public static final class CvmIteration extends ProgressEvent {
-        public final int iteration;
-        public final double gibbsEnergy;
-        public final double gradientNorm;
-        public final double enthalpy; // H in J/mol
-        public final double entropy; // S in J/(mol·K)
-        /**
-         * Non-point correlation functions at this iteration (length = ncf); may be
-         * null.
-         */
-        public final double[] cfs;
-
-        public CvmIteration(int iteration, double gibbsEnergy, double gradientNorm,
-                double enthalpy, double entropy, double[] cfs) {
-            this.iteration = iteration;
-            this.gibbsEnergy = gibbsEnergy;
-            this.gradientNorm = gradientNorm;
-            this.enthalpy = enthalpy;
-            this.entropy = entropy;
-            this.cfs = cfs != null ? cfs.clone() : null;
         }
     }
 

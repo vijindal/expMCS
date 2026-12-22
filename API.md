@@ -87,11 +87,9 @@ physical conditions, which is why they are separate from `Conditions`.
 
 | Field | Notes |
 |---|---|
-| `gibbsEnergy`, `enthalpy`, `entropy` | J/mol, J/mol, J/(mol·K). `NaN` when the engine doesn't produce it |
-| `optimizedCFs` | Equilibrium correlation functions (CVM) |
-| `avgCFs`, `stdCFs` | Sampled correlation functions (MCS) |
-| `sro` | Cowley-Warren parameters by shell — see [below](#short-range-order) |
-| `converged`, `iterations`, `finalGradientNorm` | Minimizer status; `null` for MCS |
+| `gibbsEnergy`, `enthalpy`, `entropy` | J/mol, J/mol, J/(mol·K). `NaN` when not available. G and S are filled only by a temperature scan at fixed composition |
+| `avgCFs`, `stdCFs` | Sampled correlation functions |
+| `sro` | Cowley-Warren parameters by shell, see [below](#short-range-order) |
 
 ### Using it as a dependency
 
@@ -192,13 +190,12 @@ Accepted spellings per term: canonical `v…`, the `e…` alias, the published
  }]}
 ```
 
-Quantities an engine doesn't produce are **omitted**, never emitted as `NaN`
-(which isn't valid JSON). When `converged` is `false` the point also carries
-`iterations` and `finalGradientNorm`.
+Quantities that are not available are **omitted**, never emitted as `NaN`
+(which isn't valid JSON).
 
 ### Short-range order
 
-CVM points include Cowley-Warren parameters, computed from the converged cluster
+Points include Cowley-Warren parameters, computed from the sampled cluster
 probabilities:
 
 ```
@@ -268,9 +265,6 @@ resp = call({
 })
 
 for pt in resp["points"]:
-    if not pt.get("converged", True):
-        print(f"  warning: T={pt['temperature']} did not converge")
-        continue
     print(pt["temperature"], pt["gibbsEnergy"])
 ```
 
@@ -285,14 +279,15 @@ in-process, reusing the session cache — no per-point subprocess overhead.
 
 ```json
 {"system":      {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
- "calculation": "GIBBS_ENERGY",
+ "calculation": "ENTHALPY",
  "temperature": 1273,
  "n": 20}
 ```
 
 `n` is the grid resolution (subdivisions per triangle edge; point count is
-`(n+1)(n+2)/2`, default 20). `calculation` accepts `GIBBS_ENERGY`,
-`ENTHALPY`, `ENTROPY`, or `SRO`.
+`(n+1)(n+2)/2`, default 20). `calculation` accepts `ENTHALPY`
+(the default) or `SRO`. Gibbs energy and entropy need a temperature scan, so
+they give no values on a single-temperature grid.
 
 ### Short-range order (`"calculation": "SRO"`)
 
@@ -325,7 +320,7 @@ SRO request, rather than a `NaN` value.
 ```json
 {"ok": true,
  "elements": ["Nb","Ti","V"], "structure":"BCC_A2", "model":"T", "engine":"MCS",
- "temperature": 1273.0, "calculation": "GIBBS_ENERGY", "skipped": 0,
+ "temperature": 1273.0, "calculation": "ENTHALPY", "skipped": 0,
  "points": [
    {"Nb":1.0, "Ti":0.0, "V":0.0, "value":0.0, "region": "CORNER"},
    {"Nb":0.0, "Ti":0.1, "V":0.9, "value":-2340.2, "region": "EDGE"},
@@ -335,12 +330,11 @@ SRO request, rather than a `NaN` value.
 
 Every point falls into exactly one of three regions, marked by `"region"`:
 
-- **`INTERIOR`** (all three mole fractions > 0) — a genuine ternary CVM
-  solve. The ternary solver can fail to converge in a thin composition band
-  adjacent to a binary edge (a known near-edge instability, not a bug); such
-  points are simply omitted rather than interpolated or estimated.
-- **`EDGE`** (exactly one mole fraction = 0) — a genuine **binary** CVM
-  solve on the sub-Hamiltonian extracted for that pair, not the ternary
+- **`INTERIOR`** (all three mole fractions > 0) — a genuine ternary MCS
+  run. A point with no value (NaN) or a failed run is omitted rather than
+  interpolated or estimated.
+- **`EDGE`** (exactly one mole fraction = 0) — a genuine **binary** MCS
+  run on the sub-Hamiltonian extracted for that pair, not the ternary
   Hamiltonian evaluated at zero composition (which was tried and found
   numerically fragile exactly there). See CLAUDE.md for why this is
   physically sound (binary CECs are inherited unchanged into the ternary
@@ -367,7 +361,7 @@ base64 — no shared filesystem between caller and server required:
 
 ```json
 {"system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
- "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 20, "render": true}
+ "calculation": "ENTHALPY", "temperature": 1273, "n": 20, "render": true}
 ```
 
 ```json
@@ -386,7 +380,7 @@ of `"image"` — a broken Python environment never blocks the physics.
 ```python
 resp = call_ternary_grid({  # same call() pattern as above, subcommand "ternary_grid"
     "system": {"elements":"Nb-Ti-V","structure":"BCC_A2","model":"T","engine":"MCS"},
-    "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 30, "render": True,
+    "calculation": "ENTHALPY", "temperature": 1273, "n": 30, "render": True,
 })
 if "image" in resp:
     import base64
@@ -417,14 +411,15 @@ ask for.
 
 ```json
 {"system":      {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
- "calculation": "GIBBS_ENERGY",
+ "calculation": "ENTHALPY",
  "temperature": 1273,
  "n": 50}
 ```
 
 `n` is the grid resolution (subdivisions per square axis; point count is
 `(n+1)^2`, default **50** — note this differs from `ternary_grid`'s default
-of 20). `calculation` accepts `GIBBS_ENERGY`, `ENTHALPY`, `ENTROPY`, or `SRO`.
+of 20). `calculation` accepts `ENTHALPY` (the default), `SRO` or `TETRAHEDRON_SRO`.
+Gibbs energy and entropy give no values on a single-temperature grid.
 
 ### Short-range order (`"calculation": "SRO"`)
 
@@ -453,7 +448,7 @@ entries**, one per slot ordering, each with its own `points`/`skipped`
 ```json
 {"ok": true,
  "structure": "BCC_A2", "model": "T", "engine": "MCS",
- "temperature": 1273.0, "calculation": "GIBBS_ENERGY",
+ "temperature": 1273.0, "calculation": "ENTHALPY",
  "results": [
    {"slotOrder": "Nb-Ti-V-Zr",
     "elements": ["Nb","Ti","V","Zr"],
@@ -476,10 +471,10 @@ fields `Nb`/`Ti`/`Zr`/`V`, not `Nb`/`Ti`/`V`/`Zr`.
 Every point falls into exactly one of **three** regions — one fewer than the
 ternary case, because the square's geometry is different from the triangle's:
 
-- **`INTERIOR`** (all four mole fractions > 0) — a genuine quaternary CVM
-  solve.
+- **`INTERIOR`** (all four mole fractions > 0) — a genuine quaternary MCS
+  run.
 - **`SQUARE_EDGE_BINARY`** (exactly two mole fractions = 0) — a genuine
-  **binary** CVM solve, extracted the same way `ternary_grid`'s `EDGE`
+  **binary** MCS run, extracted the same way `ternary_grid`'s `EDGE`
   points are (see CLAUDE.md), just for a 2-of-4 subset instead of 2-of-3.
   There is no `EDGE`-equivalent region here: a square boundary (one of X,Y
   at 0 or 1) always zeroes two mole fractions at once, not one, so what
@@ -499,7 +494,7 @@ not one top-level image:
 
 ```json
 {"system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
- "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 50, "render": true}
+ "calculation": "ENTHALPY", "temperature": 1273, "n": 50, "render": true}
 ```
 
 ```json
@@ -523,7 +518,7 @@ request or the other result.
 ```python
 resp = call_quaternary_square({  # same call() pattern as above, subcommand "quaternary_square"
     "system": {"elements":"Nb-Ti-V-Zr","structure":"BCC_A2","model":"T","engine":"MCS"},
-    "calculation": "GIBBS_ENERGY", "temperature": 1273, "n": 50, "render": True,
+    "calculation": "ENTHALPY", "temperature": 1273, "n": 50, "render": True,
 })
 import base64
 for r in resp["results"]:

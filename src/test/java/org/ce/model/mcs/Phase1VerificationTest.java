@@ -263,7 +263,7 @@ class Phase1VerificationTest {
             bDotV[idx] = bv;
             pts.add(new ThermodynamicResult(
                     r.getTemperature(), x, Double.NaN, hA, Double.NaN,
-                    Double.NaN, Double.NaN, null, cf, null)
+                    Double.NaN, Double.NaN, cf, null)
                     .withSro(obs.pairSro())
                     .withTetrahedronSro(obs.tetrahedronSro())
                     .withB2Lro(obs.b2Lro())

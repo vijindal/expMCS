@@ -30,30 +30,28 @@ import java.util.List;
  */
 public enum QuantityDescriptor {
 
-    GIBBS_ENERGY("G", "Gibbs Energy", "J/mol", true, true) {
+    GIBBS_ENERGY("G", "Gibbs Energy", "J/mol", true) {
         @Override public double  extract(ThermodynamicResult r) { return r.gibbsEnergy; }
         @Override public boolean available(ThermodynamicResult r) { return r.isFreeEnergyValid(); }
     },
 
-    ENTHALPY("H", "Enthalpy", "J/mol", true, true) {
+    ENTHALPY("H", "Enthalpy", "J/mol", true) {
         @Override public double  extract(ThermodynamicResult r) { return r.enthalpy; }
         @Override public boolean available(ThermodynamicResult r) { return !Double.isNaN(r.enthalpy); }
     },
 
-    ENTROPY("S", "Entropy", "J/mol\u00B7K", false, true) {
-        // CVM produces S; MCS result has NaN entropy
+    ENTROPY("S", "Entropy", "J/mol\u00B7K", false) {
+        // Filled only by thermodynamic integration over a temperature scan; NaN otherwise
         @Override public double  extract(ThermodynamicResult r) { return r.entropy; }
         @Override public boolean available(ThermodynamicResult r) { return !Double.isNaN(r.entropy); }
     },
 
-    HEAT_CAPACITY("Cp", "Heat Capacity", "J/mol\u00B7K", false, false) {
-        // MCS only; CVM result has NaN heatCapacity
+    HEAT_CAPACITY("Cp", "Heat Capacity", "J/mol\u00B7K", false) {
         @Override public double  extract(ThermodynamicResult r) { return r.heatCapacity; }
         @Override public boolean available(ThermodynamicResult r) { return !Double.isNaN(r.heatCapacity); }
     },
 
-    STD_ENTHALPY("\u03C3H", "Std. Enthalpy", "J/mol", false, false) {
-        // MCS only; CVM result has NaN stdEnthalpy
+    STD_ENTHALPY("\u03C3H", "Std. Enthalpy", "J/mol", false) {
         @Override public double  extract(ThermodynamicResult r) { return r.stdEnthalpy; }
         @Override public boolean available(ThermodynamicResult r) { return !Double.isNaN(r.stdEnthalpy); }
     };
@@ -75,22 +73,14 @@ public enum QuantityDescriptor {
      */
     public final boolean selectedByDefault;
 
-    /**
-     * Whether CVM produces this quantity ({@code true}) or only MCS does
-     * ({@code false}).  Used by {@code QuantitiesPanel} to gray out checkboxes
-     * that are incompatible with the active engine.
-     */
-    public final boolean cvmProduced;
-
     // ── constructor ───────────────────────────────────────────────────────────
 
     QuantityDescriptor(String symbol, String displayName, String unit,
-                       boolean selectedByDefault, boolean cvmProduced) {
+                       boolean selectedByDefault) {
         this.symbol           = symbol;
         this.displayName      = displayName;
         this.unit             = unit;
         this.selectedByDefault = selectedByDefault;
-        this.cvmProduced      = cvmProduced;
     }
 
     // ── abstract accessors ────────────────────────────────────────────────────

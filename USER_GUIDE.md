@@ -1,8 +1,8 @@
 # User Guide
 
-How to run calculations with the CE Thermodynamics Workbench.
+How to run calculations with expMCS.
 
-For calling the workbench from your own code, see [API.md](API.md).
+For calling expMCS from your own code, see [API.md](API.md).
 For internal architecture, see [CLAUDE.md](CLAUDE.md).
 
 **Contents**
@@ -23,21 +23,21 @@ For internal architecture, see [CLAUDE.md](CLAUDE.md).
 
 ## Installation
 
-Requires **Java 21 or later**. Nothing else — Gradle ships with the repository.
+Requires the Java toolchain set in `build.gradle` (Java 25). Nothing else. Gradle ships with the repository.
 
 ```bash
-git clone https://github.com/vijindal/CEWorkbench.git
-cd CEWorkbench
+git clone https://github.com/vijindal/expMCS.git
+cd expMCS
 ./gradlew build
 ```
 
-Verify the install by reproducing a known value:
+Verify the install with a small run:
 
 ```bash
-./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5"
+./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 L=4 nEquil=200 nAvg=400"
 ```
 
-You should get `G = -3480.5209063901 J/mol`. If you do, everything works.
+You should get an enthalpy of about 2200 J/mol. Monte Carlo results are statistical, so the digits vary between runs.
 
 ---
 
@@ -56,13 +56,9 @@ cubic), `FCC_A1`, `HCP_A3`, `BCC_B2` (ordered).
 the largest cluster retained is a 4-site tetrahedron. This sets how much
 short-range order the model can represent.
 
-**Engine** — how equilibrium is found:
-
-- **CVM** minimizes the Gibbs energy analytically (Newton–Raphson). Fast,
-  deterministic, gives G/H/S and SRO. This is the mature path.
-- **MCS** samples configurations by Metropolis Monte Carlo on a supercell.
-  Slower and statistical, but not limited by the cluster approximation's
-  entropy expression.
+**Engine**: Metropolis Monte Carlo (`MCS`) on a supercell. It is the only engine.
+Earlier versions (named CEWorkbench) also had a Cluster Variation Method engine.
+It has been removed. CVM calculations are now done in expCVM.
 
 Together these pick a **Hamiltonian**: the set of effective cluster interactions
 (ECIs) describing how much energy each cluster configuration contributes. Without
@@ -92,7 +88,7 @@ ECIs for your system, no calculation is possible — see
 | Nb-Ti-V-Zr | BCC_A2 |
 
 These two tables are different, and the difference matters. A structure being in
-the first table means the workbench *can* handle it; only systems in the second
+the first table means expMCS *can* handle it; only systems in the second
 have interaction data included. For anything else you supply ECIs yourself.
 
 ---
@@ -146,7 +142,7 @@ API but not in this window.
 | `view` | Print a Hamiltonian's ECI table |
 | `api` | JSON in/out — see [API.md](API.md) |
 
-Add `--verbose` to any mode for iteration-level detail.
+Add `--verbose` to any mode for more detail.
 
 > `ternary_grid` and `quaternary_square` are separate JSON stdin/stdout
 > subcommands (not part of the `<mode> <elements> <structure> <model>`
@@ -158,15 +154,16 @@ Add `--verbose` to any mode for iteration-level detail.
 # Binary at 1000 K, equiatomic
 ./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5"
 
-# Quaternary, asking for entropy specifically
-./gradlew run --args="calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S"
+# Quaternary
+./gradlew run --args="calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25"
 
 # Inspect the ECIs being used
 ./gradlew run --args="view Nb-Ti BCC_A2 T"
 ```
 
-Append `G`, `H`, or `S` to `calc_min` to request a specific property. `G` is the
-default and also reports H and S.
+`calc_min` prints the enthalpy. For its error, the heat capacity and SRO, use the
+[JSON API](API.md). G and S come only from a temperature scan at fixed
+composition (thermodynamic integration of the enthalpy).
 
 ---
 
@@ -196,29 +193,27 @@ tell which number belonged to which element. Naming them removes the ambiguity.
 ```
   T           :         1000.0 K
   x           : [0.5000, 0.5000]
-  G (J/mol)       :     -3480.5209063901
   H (J/mol)       :      2214.3770000563
-  S (J/mol·K)     :         5.6948979064
 ```
 
 | Quantity | Meaning |
 |---|---|
-| **G** | Gibbs energy of mixing, J/mol. Negative favours the solid solution over separated pure elements. |
+| **G** | Gibbs energy of mixing, J/mol. Temperature scan only. Negative favours the solid solution over separated pure elements. |
 | **H** | Enthalpy of mixing, J/mol. Negative = ordering tendency, positive = clustering. |
-| **S** | Configurational entropy, J/(mol·K). Compare against the ideal value R·ln(K) for K components; the CVM result is lower because short-range order removes configurational freedom. |
+| **S** | Configurational entropy, J/(mol·K). Temperature scan only. Compare against the ideal value R·ln(K) for K components. It is lower when short-range order removes configurational freedom. |
 
 Useful reference points: R·ln 2 = 5.763, R·ln 3 = 9.134, R·ln 4 = 11.526
 J/(mol·K). An entropy close to these means a nearly random solution; well below
 means significant SRO.
 
-Correlation functions describe the equilibrium cluster populations. They are
+Correlation functions describe the sampled cluster populations. They are
 mainly diagnostic — for a physical picture of ordering, use SRO instead.
 
 ---
 
 ## Short-range order
 
-CVM calculations produce **Cowley-Warren SRO parameters**, which quantify how
+Calculations produce **Cowley-Warren SRO parameters**, which quantify how
 far the atomic arrangement departs from random:
 
 ```
@@ -253,11 +248,13 @@ data/CEWorkbench/            (or ~/CEWorkbench/)
          └─ hamiltonian.json      ← ECI values
 ```
 
-The workbench looks for this directory in order:
+expMCS looks for this directory in order:
 
 1. `$CEWORKBENCH_DATA` (or `-Dceworkbench.data=...`)
 2. `./data/CEWorkbench` relative to where you launched it
 3. `~/CEWorkbench`
+
+The data folder and the `CEWORKBENCH_DATA` setting keep their earlier names on purpose.
 
 **Set `CEWORKBENCH_DATA` if you run from anywhere other than the project
 directory** — otherwise the inputs won't be found.
@@ -327,7 +324,7 @@ in `_CVCF`, e.g. `Nb-Ti_BCC_A2_T_CVCF`. See
 
 ### "Failed to load cluster file"
 
-The workbench can't find its `inputs/` directory. Set `CEWORKBENCH_DATA` to your
+expMCS cannot find its `inputs/` directory. Set `CEWORKBENCH_DATA` to your
 `data/CEWorkbench` path, or run from the project root.
 
 ### "Unknown element 'Xx' for system [Nb, Ti]"
@@ -351,31 +348,22 @@ Supplied ECI names don't line up with the basis. The error lists `unmatched`
 `expected` (the full correct list). Both problems are fatal by design — see
 [the Hamiltonian file](#the-hamiltonian-file).
 
-### When a calculation does not converge
+### When a result looks noisy
 
-The CVM minimizer is iterative and can fail, most often at **low temperature**
-or **near-dilute compositions**. A failed run still returns numbers, and they
-can look reasonable while being wrong — a common signature is entropy *rising*
-as temperature falls, which is backwards.
+Monte Carlo results are statistical. To judge whether a result is converged:
 
-The JSON API reports `converged` per point, with `iterations` and
-`finalGradientNorm` when it fails. **Check it.** In the CLI, run with
-`--verbose` and look for a non-convergence warning.
-
-If a point won't converge:
-
-- Move to higher temperature and confirm the trend is sensible there.
-- Step in from a converged neighbouring point rather than jumping straight to
-  the difficult condition.
-- Treat compositions near a pure element with particular suspicion.
+- Check `stdEnthalpy` in the [JSON API](API.md). It is the standard error.
+- Increase `L`, `nEquil` and `nAvg` and see whether the value moves.
+- Fix the `seed` to compare runs fairly.
+- Low temperatures equilibrate slowly. Use more equilibration sweeps there.
 
 ### Results look physically wrong
 
 Sanity checks worth running before trusting a number:
 
-- Entropy should be **below** R·ln(K) and should **increase** with temperature.
+- Entropy (temperature scan) should be **below** R·ln(K) and should **increase** with temperature.
 - Enthalpy of mixing should approach zero as temperature rises.
-- Gibbs energy should **decrease** monotonically with temperature.
+- Gibbs energy (temperature scan) should **decrease** monotonically with temperature.
 - At a pure element, G, H, and S should all be ≈ 0.
 
-If any of these fail, suspect non-convergence first, then the ECI values.
+If any of these fail, suspect poor sampling first (small `L`, short runs), then the ECI values.

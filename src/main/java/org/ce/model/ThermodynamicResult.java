@@ -15,12 +15,11 @@ public class ThermodynamicResult {
 
     public final double   gibbsEnergy;
     public final double   enthalpy;
-    public final double   entropy;       // NaN if not from CVM
+    public final double   entropy;       // NaN unless filled by thermodynamic integration
     public final double   stdEnthalpy;   // NaN if not from MCS
     public final double   heatCapacity;  // NaN if not from MCS
-    public final double[] optimizedCFs;  // null if not from CVM
-    public final double[] avgCFs;        // null if not from MCS
-    public final double[] stdCFs;        // null if not from MCS
+    public final double[] avgCFs;
+    public final double[] stdCFs;
     /** The specific property that was requested for this calculation (optional). */
     public final org.ce.calculation.CalculationDescriptor.Property requestedProp;
 
@@ -126,25 +125,6 @@ public class ThermodynamicResult {
         return this;
     }
 
-    /**
-     * Whether the underlying minimization converged. {@code null} when the engine
-     * doesn't report it (MCS). A {@code false} value means the numbers above came
-     * from a minimizer that hit its iteration limit and should not be trusted.
-     */
-    public Boolean converged;
-    /** Iterations used by the minimizer, or null if not reported. */
-    public Integer iterations;
-    /** Final gradient norm at exit, or NaN if not reported. */
-    public double finalGradientNorm = Double.NaN;
-
-    /** Attaches convergence diagnostics and returns {@code this} for chaining. */
-    public ThermodynamicResult withConvergence(boolean converged, int iterations, double gradNorm) {
-        this.converged = converged;
-        this.iterations = iterations;
-        this.finalGradientNorm = gradNorm;
-        return this;
-    }
-
     public ThermodynamicResult(
             double temperature,
             double[] composition,
@@ -153,7 +133,6 @@ public class ThermodynamicResult {
             double entropy,
             double stdEnthalpy,
             double heatCapacity,
-            double[] optimizedCFs,
             double[] avgCFs,
             double[] stdCFs,
             org.ce.calculation.CalculationDescriptor.Property requestedProp) {
@@ -165,7 +144,6 @@ public class ThermodynamicResult {
         this.entropy      = entropy;
         this.stdEnthalpy  = stdEnthalpy;
         this.heatCapacity = heatCapacity;
-        this.optimizedCFs = optimizedCFs != null ? optimizedCFs.clone() : null;
         this.avgCFs       = avgCFs != null ? avgCFs.clone() : null;
         this.stdCFs       = stdCFs != null ? stdCFs.clone() : null;
         this.requestedProp = requestedProp;
@@ -179,10 +157,9 @@ public class ThermodynamicResult {
             double entropy,
             double stdEnthalpy,
             double heatCapacity,
-            double[] optimizedCFs,
             double[] avgCFs,
             double[] stdCFs) {
-        this(temperature, composition, gibbsEnergy, enthalpy, entropy, stdEnthalpy, heatCapacity, optimizedCFs, avgCFs, stdCFs, null);
+        this(temperature, composition, gibbsEnergy, enthalpy, entropy, stdEnthalpy, heatCapacity, avgCFs, stdCFs, null);
     }
 
     /** Returns true when {@link #gibbsEnergy} holds a physically valid G value. */

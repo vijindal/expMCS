@@ -106,10 +106,10 @@ public final class QuaternarySquareScan {
      * reachable:
      * <ul>
      *   <li>{@code INTERIOR} — X,Y both strictly inside (0,1); all four mole
-     *       fractions &gt; 0; a genuine quaternary CVM solve.</li>
+     *       fractions &gt; 0; a genuine quaternary MCS run.</li>
      *   <li>{@code SQUARE_EDGE_BINARY} — exactly one of X,Y is 0 or 1 (a
      *       square boundary, not corner); exactly two mole fractions are 0;
-     *       solved as a true binary CVM session (two-of-four elements).</li>
+     *       run as a true binary MCS session (two-of-four elements).</li>
      *   <li>{@code CORNER} — both X and Y are 0 or 1 (a square corner);
      *       exactly three mole fractions are 0, i.e. a pure element. G/H/S
      *       are trivially 0 by definition; no calculation is run.</li>
@@ -133,7 +133,7 @@ public final class QuaternarySquareScan {
     /**
      * Runs the scan over an n&times;n grid of the unit (X,Y) square.
      *
-     * @param session     a quaternary CVM session (4 elements)
+     * @param session     a quaternary session (4 elements)
      * @param slotOrder   the session's 4 elements, reordered so that
      *                    {@code slotOrder.get(0)} plays "Nb"'s role in the
      *                    paper's formula, {@code slotOrder.get(1)} plays
@@ -175,7 +175,7 @@ public final class QuaternarySquareScan {
                         + "' is not one of the session's elements " + session.elements());
             }
         }
-        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
+        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.ENTHALPY;
 
         List<double[]> grid = squareGrid(n);
         int total = grid.size();
@@ -323,7 +323,8 @@ public final class QuaternarySquareScan {
         Double result;
         try {
             ThermodynamicResult r = service.calculate(session, conditions, property, mcsParams, null, null);
-            result = (Boolean.FALSE.equals(r.converged)) ? null : extractQuantity(r, quantity, order);
+            double v = extractQuantity(r, quantity, order);
+            result = Double.isNaN(v) ? null : v;
         } catch (Exception e) {
             result = null;
         }
@@ -337,12 +338,11 @@ public final class QuaternarySquareScan {
             CalculationService.McsParams mcsParams)
             throws Exception {
 
-        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
+        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.ENTHALPY;
         Conditions conditions = new Conditions(temperature, composition);
 
         try {
             ThermodynamicResult r = service.calculate(lowerSession, conditions, property, mcsParams, null, null);
-            if (Boolean.FALSE.equals(r.converged)) return null;
             double value = extractQuantity(r, quantity, lowerElements);
             return Double.isNaN(value) ? null : value;
         } catch (Exception e) {

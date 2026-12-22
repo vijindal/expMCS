@@ -160,7 +160,7 @@ public final class ApiCommand {
         calcSys.put("structure", "BCC_A2");
         calcSys.put("model", "T");
         calcSys.put("engine", "MCS");
-        calcReq.put("calculation", "GIBBS_ENERGY");
+        calcReq.put("calculation", "ENTHALPY");
         ObjectNode calcCond = calcReq.putObject("conditions");
         calcCond.put("temperature", 1000);
         calcCond.putObject("composition").put("Ti", 0.5);
@@ -232,7 +232,7 @@ public final class ApiCommand {
         // ── Property ──────────────────────────────────────────────────────────
         String calcName = req.hasNonNull("calculation")
                 ? req.get("calculation").asText().trim().toUpperCase()
-                : Property.GIBBS_ENERGY.name();
+                : Property.ENTHALPY.name();
 
         Property property;
         try {
@@ -251,7 +251,7 @@ public final class ApiCommand {
         // ── Conditions ────────────────────────────────────────────────────────
         ConditionsScan scan = parseConditions(req.get("conditions"));
 
-        // ── MCS algorithm parameters (ignored for CVM) ───────────────────────
+        // ── MCS algorithm parameters (MCS only engine) ───────────────────────
         CalculationService.McsParams mcsParams = parseMcsParams(req.get("mcsParams"));
 
         // ── Session (inline ECIs or stored database) ──────────────────────────
@@ -342,17 +342,6 @@ public final class ApiCommand {
         ObjectNode p = OUT.createObjectNode();
         p.put("temperature", r.temperature);
 
-        // Minimizer status. A false value means the numbers below came from a run
-        // that hit its iteration limit — callers must not treat them as equilibrium.
-        if (r.converged != null) {
-            p.put("converged", r.converged);
-            if (!r.converged) {
-                p.put("iterations", r.iterations);
-                if (!Double.isNaN(r.finalGradientNorm))
-                    p.put("finalGradientNorm", r.finalGradientNorm);
-            }
-        }
-
         ObjectNode comp = p.putObject("composition");
         List<String> order = session.elements();
         for (int i = 0; i < order.size() && i < r.composition.length; i++) {
@@ -365,7 +354,7 @@ public final class ApiCommand {
             if (q.available(r)) p.put(jsonNameOf(q), q.extract(r));
         }
 
-        double[] cfs = (r.optimizedCFs != null) ? r.optimizedCFs : r.avgCFs;
+        double[] cfs = r.avgCFs;
         if (cfs != null) {
             ObjectNode cfNode = p.putObject("correlationFunctions");
             List<String> names = CvCfBasis.isSupported(sys.structure, sys.model, sys.elements.size())
@@ -457,7 +446,7 @@ public final class ApiCommand {
 
     /**
      * Parses the optional {@code "mcsParams": {"L":.., "nEquil":.., "nAvg":..}} block.
-     * Absent or ignored (CVM engine) requests fall back to {@link CalculationService.McsParams#DEFAULT}.
+     * Absent requests fall back to {@link CalculationService.McsParams#DEFAULT}.
      * Any field omitted within the object also falls back to its own default.
      */
     private static CalculationService.McsParams parseMcsParams(JsonNode n) throws ApiError {
@@ -609,7 +598,7 @@ public final class ApiCommand {
                 engine = EngineConfig.valueOf(engineStr.toUpperCase());
             } catch (IllegalArgumentException e) {
                 throw new ApiError("INVALID_SYSTEM",
-                        "system.engine must be 'MCS' (CVM is not supported in expMCS), got '" + engineStr + "'.");
+                        "system.engine must be 'MCS' (the only engine), got '" + engineStr + "'.");
             }
 
             SystemId id = new SystemId(elements, structure, model);

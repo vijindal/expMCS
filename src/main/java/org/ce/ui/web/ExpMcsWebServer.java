@@ -250,7 +250,7 @@ public final class ExpMcsWebServer {
                         var stats = TimeSeriesAnalyzer.SOKAL_JACKKNIFE.analyze(r, PhysicsConstants.R_GAS);
                         statsList.add(stats);
                         pts.add(new ThermodynamicResult(r.getTemperature(), comp, Double.NaN, r.getHmixPerSite(),
-                                Double.NaN, stats.stdHmixPerSite(), stats.heatCapacity(), null, r.getAvgCFs(), stats.stdCFs()));
+                                Double.NaN, stats.stdHmixPerSite(), stats.heatCapacity(), r.getAvgCFs(), stats.stdCFs()));
                     }
                     List<ThermodynamicResult> ti = ThermodynamicIntegrator.integrateTemperatureScan(pts);
                     {

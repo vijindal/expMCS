@@ -28,11 +28,11 @@ import java.util.function.Consumer;
  * <p><b>Four composition regions, each handled differently:</b></p>
  * <ul>
  *   <li><b>Interior</b> (all three mole fractions &gt; 0) — a genuine ternary
- *       CVM solve. If it fails to converge, the point is simply skipped; no
+ *       MCS run. If it gives no value (NaN) or fails, the point is simply skipped; no
  *       interpolation or synthetic data is substituted.</li>
  *   <li><b>Edge</b> (exactly one mole fraction = 0) — never evaluated on the
  *       ternary Hamiltonian. Swept separately as a 1-D scan on a genuine
- *       <em>binary</em> CVM session, extracted from the ternary Hamiltonian's
+ *       <em>binary</em> MCS session, extracted from the ternary Hamiltonian's
  *       inherited pair CECs via {@link BinarySubsystemExtractor}
  *       (binary-cluster CECs are unchanged in a higher-order system per
  *       Eq. 30 of the paper — no transformation, only extraction). The
@@ -62,22 +62,10 @@ public final class TernaryGridScan {
      * toward zero — whether at the pair's own edge or just approaching one of
      * the *other* two edges (where the third element dominates and one of the
      * pair's elements is incidentally small too) — that reference shrinks
-     * with it, amplifying ordinary numerical noise in the converged cluster
+     * with it, amplifying ordinary statistical noise in the averaged cluster
      * probability into large, non-physical swings in alpha. Points below this
      * threshold are mathematically defined but not representative; excluding
      * them keeps the plotted/reported SRO values meaningful.
-     *
-     * <p>A second, more severe near-edge failure mode — the ternary solver
-     * silently reporting a boundary-stalled Newton-Raphson step as
-     * "converged" — used to also show up in this band and was previously
-     * (wrongly) worked around by widening this threshold. That was a
-     * genuine convergence-criterion bug, now fixed at the source in
-     * {@code CVMGibbsModel.minimize} (the {@code errx <= TOLX} branch no
-     * longer reports convergence without also checking the gradient at the
-     * post-step point). Bad near-edge points now correctly come back with
-     * {@code converged=false} and are skipped by the ordinary
-     * non-convergence path below, so this threshold only needs to cover the
-     * reference-denominator effect described above.</p>
      */
     private static final double SRO_MIN_MOLE_FRACTION = 0.03;
 
@@ -115,8 +103,8 @@ public final class TernaryGridScan {
 
     /**
      * Which composition region a point came from. {@code INTERPOLATED} means
-     * the ternary solve failed to converge at that exact composition but was
-     * filled from its converged interior neighbors (see
+     * the ternary run gave no value at that exact composition but was
+     * filled from its valid interior neighbors (see
      * {@link #interpolateIsolatedGaps}) — reported separately from
      * {@code INTERIOR} so callers/plots can tell a genuine solve apart from
      * a filled hole.
@@ -132,9 +120,9 @@ public final class TernaryGridScan {
 
     /**
      * Runs the scan: corners (trivial or omitted), each binary edge (1-D
-     * binary CVM sweep), and the ternary interior (2-D ternary CVM sweep).
-     * An interior point that fails to converge is left as a genuine gap
-     * unless it is an isolated hole surrounded by converged interior
+     * binary MCS sweep), and the ternary interior (2-D ternary MCS sweep).
+     * An interior point that gives no value is left as a genuine gap
+     * unless it is an isolated hole surrounded by valid interior
      * neighbors, in which case it is filled by
      * {@link #interpolateIsolatedGaps} and reported with
      * {@link Region#INTERPOLATED}. A contiguous band of failures (e.g. the
@@ -157,11 +145,9 @@ public final class TernaryGridScan {
 
         if (elements.size() != 3)
             throw new IllegalArgumentException("Ternary grid scan requires exactly 3 elements, got " + elements);
-        // CVM always computes GIBBS_ENERGY internally regardless of the requested
-        // property (the equilibrium state is the same); requesting it explicitly
-        // here keeps SRO extraction on the same well-tested code path as a normal
-        // property scan.
-        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
+        // SRO requests run the same single-point MCS calculation as a normal
+        // enthalpy scan; the SRO field is extracted from its result.
+        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.ENTHALPY;
 
         List<double[]> grid = barycentricGrid(n);
         int total = grid.size();
@@ -336,7 +322,8 @@ public final class TernaryGridScan {
         Double result;
         try {
             ThermodynamicResult r = service.calculate(session, conditions, property, mcsParams, null, null);
-            result = (Boolean.FALSE.equals(r.converged)) ? null : extractQuantity(r, quantity, elements);
+            double v = extractQuantity(r, quantity, elements);
+            result = Double.isNaN(v) ? null : v;
         } catch (Exception e) {
             result = null;
         }
@@ -349,14 +336,13 @@ public final class TernaryGridScan {
             String elA, String elB, double xB, double temperature, Quantity quantity,
             CalculationService.McsParams mcsParams) throws Exception {
 
-        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.GIBBS_ENERGY;
+        Property property = (quantity instanceof PropertyQuantity pq) ? pq.property() : Property.ENTHALPY;
         Map<String, Double> composition = new LinkedHashMap<>();
         composition.put(elB, xB);
         Conditions conditions = new Conditions(temperature, composition);
 
         try {
             ThermodynamicResult r = service.calculate(binarySession, conditions, property, mcsParams, null, null);
-            if (Boolean.FALSE.equals(r.converged)) return null;
             double value = extractQuantity(r, quantity, List.of(elA, elB));
             return Double.isNaN(value) ? null : value;
         } catch (Exception e) {

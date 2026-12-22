@@ -1,4 +1,4 @@
-# CLAUDE.md — CE Thermodynamics Workbench
+# CLAUDE.md — expMCS
 
 Agent context file. Read this before touching any code.
 
@@ -6,12 +6,12 @@ Agent context file. Read this before touching any code.
 
 ## What this project is
 
-A Java application (CLI, JSON API, and a local web UI) for **Cluster Expansion (CE) thermodynamic calculations** on alloy systems. It identifies cluster basis functions, manages effective cluster interaction (ECI) Hamiltonians, and computes free energy (G/H/S) using either the Cluster Variation Method (CVM) or Monte Carlo (MCS).
+A Java application (CLI, JSON API, and a local web UI) for **Cluster Expansion (CE) thermodynamic calculations** on alloy systems. It identifies cluster basis functions, manages effective cluster interaction (ECI) Hamiltonians, and computes thermodynamic quantities with Metropolis Monte Carlo (MCS), the only engine. Earlier versions (named CEWorkbench) also had a Cluster Variation Method (CVM) engine. It was removed in commit `dd9d635`.
 
 Three types of work:
 - **Type-1a** — Cluster identification (4 stages: geometry → CF basis → C-matrix → CVCF transform)
 - **Type-1b** — Scaffold an empty Hamiltonian JSON from cluster identification results
-- **Type-2** — Thermodynamic equilibrium calculation (CVM Newton–Raphson or MCS)
+- **Type-2** — Thermodynamic calculation by MCS. H, Cv, SRO and CFs come from one point. G and S come only from a temperature scan at fixed composition (thermodynamic integration).
 
 ---
 
@@ -24,7 +24,7 @@ Three types of work:
 # CLI — full pipeline with defaults
 ./gradlew run --args="all Nb-Ti BCC_A2 T"
 
-# CLI — single-point CVM calculation
+# CLI — single-point MCS calculation (prints H)
 ./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 --verbose"
 
 # CLI — temperature scan
@@ -35,7 +35,7 @@ Three types of work:
 ```
 
 All Gradle tasks: `run` (CLI), `runGui` (app window), `runWeb` (headless), `runCli`, `runDebugCli`,
-`runScratch` (`-PscratchClass=...`), `build`, `installDist` (builds the launcher the
+`build`, `test`, `installDist` (builds the launcher the
 JSON API is invoked through).
 
 ---
@@ -47,33 +47,25 @@ org.ce
 ├─ ExpMcs.java               Desktop launcher: starts the web server, opens an app window
 ├─ ExpMcsContext.java        App-level wiring; shared by web UI and CLI
 │
-├─ model/                    Physics evaluators, optimizers, persistent state, disk I/O
+├─ model/                    Cluster math, Hamiltonian, MCS engine, persistent state, disk I/O
 │   ├─ ModelSession.java     Immutable session (see below — most important class)
-│   ├─ ThermodynamicResult   Immutable result DTO (G/H/S, CFs, SRO, convergence)
+│   ├─ ThermodynamicResult   Result DTO (G/H/S, CFs, SRO)
 │   ├─ ProgressEvent         Structured progress events for charts
 │   ├─ PhysicsConstants      R_GAS etc.
 │   ├─ cluster/              Cluster geometry, CF basis, C-matrix, CVCF pipeline
 │   │   ├─ ClusterCFIdentificationPipeline  Stages 1–4, produces PipelineResult
-│   │   ├─ CMatrixPipeline   C-matrix build + evaluateCVs (cluster probabilities)
+│   │   ├─ CMatrixPipeline   C-matrix build
+│   │   ├─ CvCfBasis         CVCF basis registry + transformation matrices
 │   │   └─ StructurePhaseRegistry, SpaceGroup, ClusterMath, LinearAlgebra, …
-│   ├─ cvm/                  Pure evaluators — no solver loops (see note below)
-│   │   ├─ CVMGibbsModel     Evaluator; nested State/Shell/PairSro
-│   │   ├─ CvmGeometry       Immutable Stage 1–4 product; cluster algebra only
-│   │   └─ CvCfBasis         CVCF basis registry + transformation matrices
-│   ├─ equilibrium/          Solvers + pure-element reference energy
-│   │   ├─ CvmNewtonSolver   Fixed-composition Newton–Raphson (nine stages)
-│   │   ├─ HillertSolver     Multi-phase; nested Phase/Result/PhaseStep/EquilibriumMatrix
-│   │   ├─ LatticeStability  G0m façade
-│   │   └─ SgteDatabase      SGTE Unary v4.4 parser (inputs/unary.dat)
 │   ├─ mcs/                  MCS supercell state, geometry, Metropolis engine
 │   │   ├─ MCSGeometry       Expensive per-(session, L) geometry; built once
 │   │   ├─ MCSRunner         forTemperature(): ECI evaluation + transform
 │   │   ├─ MetropolisMC      Sweep loop, accept/reject, raw observables
 │   │   ├─ LatticeConfig     Atomic occupation array; mutable supercell state
 │   │   ├─ Embeddings, LatticeDecomposer, McsSuggester
-│   │   └─ AlloyMC           Standalone stateful MC engine (parallel chains)
-│   ├─ hamiltonian/          CECEntry (+CECTerm), CECEvaluator, NumericalCECTransformer
-│   └─ storage/              Workspace (paths, SystemId), InputLoader, DataStore
+│   │   └─ McSimulationEngine, ReplicaExchangeEngine, SemiGrandCanonicalEngine
+│   ├─ hamiltonian/          CECEntry (+CECTerm), CECEvaluator
+│   └─ storage/              Workspace (paths, SystemId), InputLoader
 │
 ├─ calculation/              Public API, vocabulary, discovery, dispatch
 │   ├─ Conditions/Range/ConditionsScan  Named conditions (see API contract below)
@@ -95,26 +87,7 @@ org.ce
 
 ## Layer roles
 
-**`model/`** — Physics evaluators AND optimizers. Both belong here, but in
-**separate packages**: `model/cvm/` evaluates, `model/equilibrium/` solves.
-
-`CVMGibbsModel` is a **pure evaluator**. It answers "what are G/H/S and their
-derivatives at these system parameters (elements, structure, ECIs), macro
-parameters (T, x), and micro parameters (u)?" — nothing more. It owns no
-iteration and no convergence logic.
-
-Solvers hold a model and drive it from outside. Both do this the same way, and
-differ only in which unknowns they solve for:
-
-| | `CvmNewtonSolver` | `HillertSolver` |
-|---|---|---|
-| composition | fixed constraint | an unknown |
-| reads | `gmu` / `gmuu` (`ncf`) | `gmuFull` / `gmuuFull` (`ncf+K`) |
-| phases | one | N |
-
-**Do not put a solver loop back on `CVMGibbsModel`.** It was both evaluator and
-optimizer until this split; the mixture is what made the G expressions hard to
-audit.
+**`model/`** — Cluster math, the Hamiltonian, and the MCS engine.
 
 **`calculation/`** — **Public API, discovery, and dispatch.**
 1. **API**: `CalculationService.calculate`/`calculateScan` is the single named entry
@@ -158,9 +131,8 @@ List<ThermodynamicResult> pts = service.calculateScan(session, scan, property, s
    term's interaction at `0.0` and still reports success. `EciValidator` rejects
    both unmatched names and incomplete coverage before any calculation runs, reusing
    `CECEvaluator`'s own alias rules so the two cannot diverge.
-2. **CVM minimization can fail to converge** and still return plausible numbers
-   (it hits a 20-iteration cap). `ThermodynamicResult.converged` carries the flag;
-   the API reports it per point. Always check it.
+2. **MCS results are statistical.** Report the error bars (`stdEnthalpy`) and do not
+   compare runs with different seeds or sweep counts as if they were exact.
 
 ---
 
@@ -174,7 +146,7 @@ state for one (elements, structure, model, engine) identity:
 | `systemId` | `Workspace.SystemId` | elements / structure / model |
 | `cecEntry` | `CECEntry` | loaded Hamiltonian (ECI terms) |
 | `resolvedHamiltonianId` | `String` | actual Hamiltonian ID used, or `<inline>` |
-| `engineConfig` | `EngineConfig` | `CVM` or `MCS` |
+| `engineConfig` | `EngineConfig` | `MCS` (the only value) |
 
 **Built by** `ModelSession.Builder.build(systemId, engineConfig, progressSink)`:
 1. Resolves the Hamiltonian ID — always the `_CVCF`-suffixed form
@@ -188,10 +160,8 @@ external tool supplies its own ECIs. Sessions built that way must **not** go thr
 
 **What `build()` does NOT do:** it does not run cluster identification. Despite the
 name, the expensive Stage 1–4 pipeline runs lazily inside
-`CVMGibbsModel.initialize(...)` (called from `ThermodynamicWorkflow.runCvm`) and
-`MCSGeometry.build(...)` for MCS. Caching is per-engine:
-`ThermodynamicWorkflow` holds a `CvmCache` keyed on the session and an `McsCache`
-keyed on (session, L, T).
+`MCSGeometry.build(...)`. `ThermodynamicWorkflow` holds an `McsCache` keyed on
+(session, L, T).
 
 **Passed as first arg** to all `CalculationService` and `ThermodynamicWorkflow`
 calculation methods. Never null.
@@ -203,18 +173,6 @@ calculation methods. Never null.
 **Type-1a — cluster identification** (`ClusterCFIdentificationPipeline.runFullWorkflow`):
 Stage 1 geometric symmetry → Stage 2 algebraic CF orbits → Stage 3 orthogonal
 C-matrix → Stage 4 CVCF transformation. Produces `PipelineResult`, held in memory.
-
-**Type-2 CVM** — `ThermodynamicWorkflow.runCvm`:
-```
-CVMGibbsModel.of(...)              once per session (builds CvmGeometry, cached)
-  → new CvmNewtonSolver(model)
-      .solve(T, x, ...)            Newton–Raphson; returns Result.converged
-       → model.at(T, x, u)         a State per trial point
-          → CECEvaluator.evaluate()  eci[i] = a + b·T, matched by name
-  → Result.state()                 the State at equilibrium u
-     → st.gm() / st.hm() / st.sm() / st.g()   computed on demand
-     → st.pairSroByShell()                    Cowley-Warren α
-```
 
 **Type-2 MCS** — `ThermodynamicWorkflow.runMcs`:
 ```
@@ -238,9 +196,9 @@ MCSGeometry.build(session, L)             cached per (session, L)
 
 ---
 
-## CVM means CVCF only
+## CVCF basis only
 
-`EngineConfig("CVM")` always uses the CVCF basis. There is no "ORTHO" mode for CVM. The string `"CVM"` in `EngineConfig.engineType` means CVCF-basis CVM.
+The Hamiltonian is always in the CVCF basis. There is no "ORTHO" mode.
 
 ---
 
@@ -310,10 +268,10 @@ private static void emit(Consumer<String> sink, String msg) {
 - Do not weaken `EciValidator` or duplicate `CECEvaluator`'s alias-matching rules.
   A second, divergent copy would let a name validate and then fail to map, silently
   zeroing that interaction.
-- Do not report a CVM result without checking `converged` — a non-converged run
-  returns plausible-looking numbers.
+- Do not report an MCS result without its error bar, and do not show G or S for a single
+  point. They exist only after thermodynamic integration over a temperature scan.
 - Do not run cluster identification eagerly in `ModelSession.Builder` — it is
-  deliberately lazy, inside `CVMGibbsModel.initialize` / `MCSGeometry.build`.
+  deliberately lazy, inside `MCSGeometry.build`.
 - Do not store mutable state in `ModelSession` — it is shared read-only across all
   scan points.
 - Do not add calculation-layer imports to `ModelSession.Builder` or anything else in
@@ -359,16 +317,12 @@ code path, not two.
 Every grid point falls into exactly one region, classified by how many of
 its three mole fractions are exactly zero:
 
-- **Interior** (all three &gt; 0) — a genuine ternary CVM solve via the
-  session passed into `TernaryGridScan.run`. If it fails to converge, the
-  point is skipped — no interpolation or synthetic data is substituted for
-  it. The ternary CVM solver is known to be numerically fragile in the
-  composition band adjacent to a binary edge (a near-edge Newton-Raphson
-  instability, not a bug in the scan itself), so some interior points near
-  an edge will legitimately be missing from the result; increasing `n`
-  recovers coverage density since the failure is per-point, not systemic.
+- **Interior** (all three &gt; 0) — a genuine ternary MCS run via the
+  session passed into `TernaryGridScan.run`. If the run throws or gives no
+  value (NaN), the point is skipped and no synthetic data is substituted
+  for it.
 - **Edge** (exactly one = 0) — never evaluated on the ternary Hamiltonian at
-  all. Swept as its own 1-D scan on a genuine **binary** CVM session.
+  all. Swept as its own 1-D scan on a genuine **binary** MCS session.
   `BinarySubsystemExtractor` extracts the binary-pair CVCF terms
   (point/pair/triangle/tetrahedron terms whose CVCF name refers only to the
   two edge elements — e.g. `e21AB`, `e22AB`, `e3AB`, `e4AB`) from the ternary
@@ -377,11 +331,9 @@ its three mole fractions are exactly zero:
   per pair for the life of the scan). This is sound because binary-cluster
   CECs are inherited unchanged into any higher-order system containing that
   pair (Eq. 30 of the paper) — no transformation, only extraction. Evaluating
-  the ternary Hamiltonian at a zero-composition edge was tried first and
-  found to still be numerically fragile exactly where it's needed most (a
-  large fraction of edge points failing to converge even there, for some
-  systems); the true binary problem has a much smaller configuration space
-  and solves far more reliably.
+  the ternary Hamiltonian at a zero-composition edge was tried first. The
+  true binary problem has a smaller configuration space and is the sounder
+  calculation.
 - **Corner** (two = 0, i.e. a pure element) — no calculation at all. G/H/S
   are trivially 0 by definition (nothing to mix with a single component).
   Pair SRO's Eq. 40 reference `x_P*x_R` is 0 there, making alpha
@@ -403,7 +355,7 @@ analytic corner) are ever reported.
 `TernaryGridScan.Quantity` is either a `PropertyQuantity` (G/H/S) or a
 `PairSroQuantity` (1st-neighbour Cowley-Warren pair SRO for one unlike
 species pair). Both route through the same single-point `calculate` call —
-every CVM calculation already computes SRO as a side effect
+every MCS calculation already computes SRO as a side effect
 (`ThermodynamicWorkflow.computeSro`), so `PairSroQuantity` just extracts a
 different field from the same `ThermodynamicResult`, not a separate
 calculation path.
@@ -443,7 +395,7 @@ skips the point without attempting a calculation or counting it in
 `skipped` — exactly like a corner. This matters for interpreting `skipped`:
 before this check existed, an SRO scan's `skipped` count included every
 point on the two irrelevant edges (a large, systematic inflation that made
-SRO look far less reliable than G/H/S on the *same* underlying CVM solves,
+SRO look far less reliable than G/H/S on the *same* underlying MCS runs,
 when in fact the interior/edge success rate is identical — verified by
 diffing the exact composition sets that succeeded for G vs. SRO on the same
 grid). After the fix, `skipped` means the same thing for every quantity:
@@ -516,8 +468,8 @@ different, not just relabeled:
 Three regions total, reached from `zeroCount` (how many of the four mole
 fractions are exactly 0) rather than which axis is at a boundary:
 
-- **`INTERIOR`** (`zeroCount == 0`) — a genuine quaternary CVM solve.
-- **`SQUARE_EDGE_BINARY`** (`zeroCount == 2`) — a genuine binary CVM solve,
+- **`INTERIOR`** (`zeroCount == 0`) — a genuine quaternary MCS run.
+- **`SQUARE_EDGE_BINARY`** (`zeroCount == 2`) — a genuine binary MCS run,
   extracted the same way `TernaryGridScan`'s `EDGE` points are (see above),
   just for a 2-of-4 subset instead of 2-of-3.
 - **`CORNER`** (`zeroCount == 3`) — no calculation; G/H/S are trivially 0;
@@ -592,21 +544,16 @@ request only attempts that pair's own `SQUARE_EDGE_BINARY` points, mirroring
 |------|-----|
 | `model/ModelSession.java` | Session contract + Builder — most important class |
 | `model/storage/Workspace.java` | `SystemId`, ID derivation, path layout, data-root resolution |
-| `model/cvm/CVMGibbsModel.java` | Pure CVM evaluator; nested `State` (G/H/S, derivatives, SRO) |
-| `model/cvm/CvmGeometry.java` | Immutable Stage 1–4 product; cluster algebra only |
 | `model/cvm/CvCfBasis.java` | CVCF basis registry; expected ECI names per system |
-| `model/equilibrium/CvmNewtonSolver.java` | Fixed-composition Newton–Raphson over a model |
-| `model/equilibrium/HillertSolver.java` | Multi-phase equilibrium; whole method in one file |
-| `model/equilibrium/SgteDatabase.java` | SGTE Unary v4.4 parser; G0m and its T-derivatives |
 | `model/hamiltonian/CECEvaluator.java` | Name→basis ECI mapping and its alias rules |
 | `model/mcs/MCSGeometry.java` · `MCSRunner.java` · `MetropolisMC.java` | MCS geometry, ECI setup, sweep loop |
 | `calculation/Conditions.java` | Named-composition API entry type |
 | `calculation/EciValidator.java` | Strict ECI validation |
 | `calculation/workflow/CalculationService.java` | Public API (`calculate`/`calculateScan`) |
-| `calculation/workflow/thermo/ThermodynamicWorkflow.java` | CVM/MCS dispatch, caching, SRO/convergence wiring |
+| `calculation/workflow/thermo/ThermodynamicWorkflow.java` | MCS dispatch, caching, SRO wiring |
 | `ui/cli/ApiCommand.java` | JSON API for external callers |
 | `ui/cli/TernaryGridCommand.java` | JSON API for ternary composition-grid scans (`ternary_grid` subcommand); optional `"render":true` returns a base64 PNG |
-| `calculation/workflow/TernaryGridScan.java` | In-process ternary composition-grid sweep, near-edge interpolation via binary-edge fallback |
+| `calculation/workflow/TernaryGridScan.java` | In-process ternary composition-grid sweep, binary-edge fallback for edge points |
 | `calculation/workflow/BinarySubsystemExtractor.java` | Thin wrapper over `SubsystemExtractor.extract` for one 2-element pair |
 | `calculation/workflow/TernaryPlotRenderer.java` | Shells out to `scripts/isothermal_section.py` (mpltern) to render a grid result to PNG |
 | `ui/cli/QuaternarySquareCommand.java` | JSON API for quaternary square-plot scans (`quaternary_square` subcommand); always returns two fixed slot-order results (A-B-C-D, A-B-D-C), each with its own optional `"render":true` PNG |
@@ -619,105 +566,35 @@ request only attempts that pair's own `SQUARE_EDGE_BINARY` points, mirroring
 
 ## Testing
 
-There is **no test source tree** (`src/test/java` does not exist; only stale build
-artifacts). Verification is by CLI invocation against known values:
+Tests are JUnit tests under `src/test/java`. Run them with:
 
 ```bash
-./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5"                    # G = -3480.5209063901
-./gradlew run --args="calc_min Nb-Ti-V BCC_A2 T 1000 Ti=0.33 V=0.34"          # G = -7051.1257304632
-./gradlew run --args="calc_min Nb-Ti-V-Zr BCC_A2 T 1273 Ti=0.25 V=0.25 Zr=0.25 S"  # S = 11.0812146249
+./gradlew test
 ```
 
-Re-run these after any change to the calculation path. If you add tests, the layer
-split makes model-layer classes directly unit-testable with no mocks.
-
-For MCS-specific changes (`model/mcs/**`), also run:
+`CliApiRegressionTest` pins the JSON API output. `ExpMcsWebServerTest` and
+`ExpMcsMcpServerTest` cover the web and MCP frontends. Smoke-check the CLI after any
+change to the calculation path (results are statistical, so values vary with the seed):
 
 ```bash
-./gradlew runScratch -PscratchClass=org.ce.model.mcs.AnalyticConfigVerification
+./gradlew run --args="calc_min Nb-Ti BCC_A2 T 1000 Ti=0.5 L=4 nEquil=200 nAvg=400"
 ```
 
-Cross-checks orthogonal CFs, CVCF CFs, energy, ΔE, and Metropolis trajectory against
+For MCS-specific changes (`model/mcs/**`), also run `AnalyticConfigVerificationTest` (it is
+part of `./gradlew test`).
+
+It cross-checks orthogonal CFs, CVCF CFs, energy, ΔE, and Metropolis trajectory against
 configurations with independently-derivable ground truth (pure element, perfectly
-ordered B2, perfectly random, composition boundaries) for K=2/3/4 — not just
-internal self-consistency between MCS's own code paths. Expect `RESULT: PASS`.
-This suite is what caught a real point-CF-column-ordering bug that silently broke
-K≥3 CVCF energies while every internal-consistency check kept passing (see the
-class doc for the full story) — internal-consistency-only checks are not sufficient
-for this codebase's MCS correctness gate.
+ordered B2, perfectly random, composition boundaries) for K=2/3/4, not just
+internal self-consistency between MCS's own code paths. This suite caught a real
+point-CF-column-ordering bug that silently broke K≥3 CVCF energies while every
+internal-consistency check kept passing. Internal-consistency-only checks are not
+sufficient for the MCS correctness gate.
 
-For CVM solver or evaluator changes (`model/cvm/**`, `model/equilibrium/**`), also run:
-
-```bash
-./gradlew runScratch -PscratchClass=org.ce.scratch.TernaryReferenceValidation
-```
-
-Validates both minimisers against a Mathematica `phaseq` reference point
-(Mo-Nb-Ta / BCC_A2 / T, 1000 K, x=[0.33, 0.33, 0.34]): G/Gm/Hm/Sm to 1e-5
-relative, and all 18 converged CFs to 1e-4. Expect `RESULT: PASS`.
-
-This is an external check, not self-consistency: `CvmNewtonSolver` (fixed
-composition, `ncf` system) and `HillertSolver` (composition as unknown, widened
-`ncf+K` system with a Lagrange constraint and outer μ loop) share only the
-evaluator, so agreement between them and with the reference is evidence about
-`CVMGibbsModel` itself.
-
-**The reference is stored as (ECI, CF) pairs, and checked as pairs.** The two
-codes differ in cluster-algebra conventions — labels may be exchanged, and block
-order differs (the reference emits the 1NN pair block before 2NN; we emit 2NN
-first). Each code is internally consistent, but neither a position nor a label
-identifies a cluster across them on its own. What must correspond is the cluster:
-the ECI and the equilibrium CF have to be the same one. The gate resolves a name,
-checks the ECI at that slot, and only then compares the CF — a CF checked alone
-could pass while attached to the wrong cluster, if a label were exchanged
-consistently in both the ECI input and the CF output.
-
-Two conventions are reconciled, and they differ in kind: pair CFs are spelled
-shell-last in the reference (`v2AB1`) and shell-first here (`v21AB`), which is a
-spelling difference, not a reordering — the `v21`/`v22` blocks are **not**
-transposed, though a positional read of an unlabelled vector makes them look as
-though they are. Separately, `v3ABC1`/`v3ABC3` genuinely are exchanged; both carry
-ECI 0, so the ECI cannot discriminate there and that one mapping rests on the CF
-cross-comparison alone.
-
-μ is not compared entry-by-entry: for a single phase it is underdetermined
-(one Gibbs-Duhem equation, K unknowns), so the gate asserts `Σμᵢxᵢ = G` instead.
-`CvmNewtonSolver` has no μ at all — composition is fixed there.
-
-This covers one interior composition. The near-edge band (e.g. x=[0.05, 0.05, 0.90]
-on the same system) is where **both** solvers still fail — a separate open item,
-not covered here.
-
-For changes to `SubsystemExtractor`/`BinarySubsystemExtractor`
-(`calculation/workflow/**`), also run:
-
-```bash
-./gradlew runScratch -PscratchClass=org.ce.scratch.BinaryExtractionVerification
-```
-
-Extracts all six binary pairs from the Nb-Ti-V-Zr Hamiltonian and checks all
-24 nonzero values against Table 17 of Jindal & Lele 2025 **as published**,
-not against the stored Hamiltonian file — so this checks the stored data
-against the paper, not just internal self-consistency. Expect
-`RESULT: PASS   (0 failures)`.
-
-For changes to `QuaternarySquareScan`/`SquarePlotRenderer` or the
-quaternary-square frontend (`ui/cli/QuaternarySquareCommand.java`), also run:
-
-```bash
-./gradlew runScratch -PscratchClass=org.ce.scratch.QuaternarySquareScanSmokeTest
-./gradlew runScratch -PscratchClass=org.ce.scratch.SquarePlotRenderSmokeTest
-```
-
-`QuaternarySquareScanSmokeTest` runs both `Variant`s at a coarse grid,
-asserts region counts match the derived square geometry (4 `CORNER`, a
-bound on `SQUARE_EDGE_BINARY`, no unaccounted points), and cross-checks an
-`INTERIOR` point's scan value against a direct `CalculationService.calculate`
-call at the same composition. `SquarePlotRenderSmokeTest` runs the real
-Java-computes/Python-renders pipeline end to end (both variants, plus an
-entropy plot at n=50) and saves the PNGs under `scripts/` for visual
-inspection — not an assertion gate, `RESULT: PASS` just means it completed.
-Expect `RESULT: PASS   (0 failures)` from both.
+For changes to `SubsystemExtractor` or `BinarySubsystemExtractor`, check the extracted
+binary pairs for Nb-Ti-V-Zr against Table 17 of Jindal & Lele 2025 as published, not
+against the stored Hamiltonian file. The old `BinaryExtractionVerification` scratch class
+was removed. No test replaces it yet.
 
 For web-UI changes (`src/main/resources/web/**`, `ui/web/**`), start `./gradlew runWeb --args="--no-open --port 8765"` and run:
 
