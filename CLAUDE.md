@@ -80,6 +80,7 @@ org.ce
 └─ ui/
     ├─ cli/   Main.java, ApiCommand.java (JSON API)
     ├─ web/   ExpMcsWebServer (HTTP + SSE jobs); UI in src/main/resources/web/
+    (ExpMcsWindow, in org.ce, shows that UI in a JavaFX WebView; Export uses a native Save dialog)
     └─ mcp/   MCP server
 ```
 

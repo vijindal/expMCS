@@ -371,6 +371,7 @@ function refreshAll() { drawTrace(); renderSummary(); updateBlocks(); }
 // ------------------------------------------------------------------ export
 const ts = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
 function download(name, content, type) {
+  if (window.expmcsHost) { window.expmcsHost.saveText(name, content); return; }   // desktop window: native Save dialog
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type })); a.download = name; a.click();
 }
@@ -378,6 +379,7 @@ async function doExport(kind) {
   const none = () => { $('runStatus').textContent = 'Nothing to export yet.'; };
   if (kind === 'png') {
     if (!trace) return none();
+    if (window.expmcsHost) { window.expmcsHost.saveDataUrl(`expmcs_trace_${ts()}.png`, $('traceCanvas').toDataURL('image/png')); return; }
     const a = document.createElement('a'); a.href = $('traceCanvas').toDataURL('image/png'); a.download = `expmcs_trace_${ts()}.png`; a.click(); return;
   }
   if (kind === 'trace') {

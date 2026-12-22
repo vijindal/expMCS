@@ -13,22 +13,29 @@ import java.util.List;
 /**
  * Desktop entry point: one launch = one process = one window.
  *
- * <p>Starts the backend and its local UI server in this JVM on a free loopback
- * port, opens the UI in a chromeless "app" window (Edge/Chrome {@code --app}),
- * and exits when that window is closed. If no Chromium-based browser is found it
- * falls back to the default browser and exits when the page stops sending
- * heartbeats. Use {@code runWeb} for a headless server instead.</p>
+ * <p>By default the UI opens in a JavaFX window ({@link ExpMcsWindow}) that embeds a
+ * WebView, so no external browser or user-visible port is involved. Closing the window
+ * exits the process.</p>
  *
- * <p>Options: {@code --port N} (default: any free port), {@code --no-open}.</p>
+ * <p>Options: {@code --browser} (old behaviour: chromeless Edge/Chrome {@code --app}
+ * window, or the default browser as a fallback), {@code --no-open} (headless server
+ * only), {@code --port N} (with {@code --browser} or {@code --no-open}; default: any
+ * free port). Use {@code runWeb} for a headless server instead.</p>
  */
 public class ExpMcs {
 
     public static void main(String[] args) throws Exception {
         int port = 0;
         boolean open = true;
+        boolean browser = false;
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--no-open".equals(args[i])) open = false;
+            else if ("--browser".equals(args[i])) browser = true;
+        }
+        if (open && !browser) {
+            javafx.application.Application.launch(ExpMcsWindow.class, args);
+            return;
         }
         ExpMcsWebServer app = new ExpMcsWebServer(port);
         app.start();

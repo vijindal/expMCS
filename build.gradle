@@ -30,12 +30,23 @@ sourceSets {
     }
 }
 
+def osName = System.getProperty('os.name').toLowerCase()
+def osArch = System.getProperty('os.arch').toLowerCase()
+ext.javafxVersion = '25.0.1'
+ext.javafxPlatform = osName.contains('win') ? 'win'
+        : osName.contains('mac') ? (osArch.contains('aarch64') || osArch.contains('arm') ? 'mac-aarch64' : 'mac')
+        : (osArch.contains('aarch64') ? 'linux-aarch64' : 'linux')
+
 repositories {
     mavenCentral()
 }
 
 dependencies {
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.0'
+    // Desktop window (WebView). JavaFX ships per-platform jars, so pick the classifier by OS.
+    ['base', 'graphics', 'controls', 'media', 'web'].each { m ->
+        implementation "org.openjfx:javafx-${m}:${javafxVersion}:${javafxPlatform}"
+    }
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.9.3'
     testImplementation 'org.junit.jupiter:junit-jupiter-engine:5.9.3'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -66,11 +77,11 @@ task runWeb(type: JavaExec) {
 
 task runGui(type: JavaExec) {
     group = 'application'
-    description = 'Launch expMCS as a desktop app window (backend + UI in one process; exits when the window closes)'
+    description = 'Launch expMCS as a desktop app window (JavaFX WebView + backend in one process; exits when the window closes)'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'org.ce.ExpMcs'
     // Enable FINE-level logging via logging.properties at project root
-    jvmArgs = ['-Djava.util.logging.config.file=logging.properties']
+    jvmArgs = ['-Djava.util.logging.config.file=logging.properties', '--enable-native-access=ALL-UNNAMED']
 }
 
 task runCli(type: JavaExec) {
@@ -128,7 +139,7 @@ task packageApp(type: Exec) {
             '--main-class', 'org.ce.ExpMcs',
             '--java-options', '-Dceworkbench.data=$APPDIR/workspace',
             '--java-options', '-Xmx3g',
-            '--add-modules', 'java.base,java.logging,java.xml,java.desktop,jdk.httpserver,jdk.unsupported',
+            '--add-modules', 'java.base,java.logging,java.xml,java.desktop,java.prefs,jdk.httpserver,jdk.unsupported,jdk.jsobject',
             '--jlink-options', '--strip-debug --no-man-pages --no-header-files --compress zip-6',
             '--dest', dest.absolutePath
 }

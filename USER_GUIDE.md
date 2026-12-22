@@ -96,7 +96,7 @@ have interaction data included. For anything else you supply ECIs yourself.
 ## Using the web viewer
 
 ```bash
-./gradlew runGui        # app window (backend + UI in one process)
+./gradlew runGui        # desktop window (JavaFX WebView; no browser or port needed)
 ./gradlew runWeb        # headless server for a browser tab: http://localhost:8765
 ```
 
